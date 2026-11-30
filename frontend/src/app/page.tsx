@@ -210,6 +210,12 @@ export default function HomePage() {
           </div>
 
           <div className="flex items-center gap-2.5">
+            <a
+              href="https://lucacelebrano.me/"
+              className="hidden md:inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 transition hover:border-slate-300 hover:text-slate-900"
+            >
+              ← lucacelebrano.me
+            </a>
             {health && (
               <span
                 title={`Storage: ${health.storage_backend} | Stripe: ${health.stripe_mode}`}
