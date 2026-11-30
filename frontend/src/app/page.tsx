@@ -3,16 +3,21 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import {
+  BookOpen,
   CheckCircle2,
   Database,
   History,
+  KeyRound,
   Layers,
+  Loader2,
   Search,
   ShieldCheck,
   Sparkles,
   UploadCloud,
 } from "lucide-react";
+import AccountModal from "@/components/AccountModal";
 import AuditReport from "@/components/AuditReport";
+import LiteratureSearch from "@/components/LiteratureSearch";
 import PricingSection from "@/components/PricingSection";
 import SingleVerifier from "@/components/SingleVerifier";
 import UploadWorkbench from "@/components/UploadWorkbench";
@@ -34,29 +39,50 @@ import type {
 } from "@/lib/types";
 
 export default function HomePage() {
-  const [activeTab, setActiveTab] = useState<"audit" | "single">("audit");
+  const [activeTab, setActiveTab] = useState<"audit" | "single" | "search">("audit");
   const [health, setHealth] = useState<HealthInfo | null>(null);
+  const [engineWaking, setEngineWaking] = useState(true);
   const [account, setAccount] = useState<AccountInfo | null>(null);
   const [recentAudits, setRecentAudits] = useState<RecentAuditSummary[]>([]);
   const [currentAudit, setCurrentAudit] = useState<AuditReportData | null>(null);
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
 
   const [loadingAudit, setLoadingAudit] = useState(false);
   const [checkoutLoading, setCheckoutLoading] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ kind: "success" | "error" | "info"; text: string } | null>(null);
 
-  const refreshState = useCallback(async () => {
+  const refreshState = useCallback(async (): Promise<boolean> => {
     try {
       const [h, acc] = await Promise.all([fetchHealth(), fetchAccount()]);
       setHealth(h);
       setAccount(acc.account);
       setRecentAudits(acc.recent_audits);
+      setEngineWaking(false);
+      return true;
     } catch {
-      // Backend might still be booting
+      return false;
     }
   }, []);
 
   useEffect(() => {
-    void refreshState();
+    let active = true;
+    let attempts = 0;
+    const wakePoll = async () => {
+      const ok = await refreshState();
+      if (!active || ok) return;
+      attempts += 1;
+      if (attempts < 15) {
+        setTimeout(() => {
+          if (active) void wakePoll();
+        }, 4000);
+      } else {
+        setEngineWaking(false);
+      }
+    };
+    void wakePoll();
+    return () => {
+      active = false;
+    };
   }, [refreshState]);
 
   // Handle Stripe or local sandbox Checkout redirects safely without SSR searchParams issues
@@ -216,42 +242,50 @@ export default function HomePage() {
             >
               ← lucacelebrano.me
             </a>
-            {health && (
+            {health ? (
               <span
                 title={`Storage: ${health.storage_backend} | Stripe: ${health.stripe_mode}`}
-                className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-mono text-slate-600"
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/70 px-2.5 py-1 text-[11px] font-mono text-emerald-800"
               >
                 <Database className="h-3 w-3 text-emerald-600" />
-                {health.cache_backend === "upstash_redis" ? "Upstash Redis" : "Local Cache"}
+                {health.cache_backend === "upstash_redis" ? "Upstash Redis" : "Engine Online"}
               </span>
-            )}
-
-            {account && (
-              <a
-                href="#pricing"
-                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold border ${
-                  account.tier === "pro"
-                    ? "border-slate-900 bg-slate-900 text-white"
-                    : "border-slate-200 bg-white text-slate-800 hover:bg-slate-50"
-                }`}
+            ) : engineWaking ? (
+              <span
+                title="Waking serverless container on Render Free tier (~30s first load)"
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-mono text-amber-800"
               >
-                {account.tier === "pro" ? (
-                  <>
-                    <Sparkles className="h-3.5 w-3.5 text-amber-400" />
-                    Pro Unlimited
-                  </>
-                ) : (
-                  <>
-                    Free Plan
-                    {account.single_pass_credits > 0 && (
-                      <span className="rounded-full bg-emerald-100 px-1.5 py-0.2 text-[10px] text-emerald-800">
-                        {account.single_pass_credits} credit
-                      </span>
-                    )}
-                  </>
-                )}
-              </a>
-            )}
+                <Loader2 className="h-3 w-3 animate-spin" />
+                Waking engine...
+              </span>
+            ) : null}
+
+            <button
+              type="button"
+              onClick={() => setAccountModalOpen(true)}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold border transition ${
+                account?.tier === "pro"
+                  ? "border-slate-900 bg-slate-900 text-white hover:bg-slate-800"
+                  : "border-slate-200 bg-white text-slate-800 hover:bg-slate-50"
+              }`}
+            >
+              {account?.tier === "pro" ? (
+                <>
+                  <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+                  Pro Unlimited
+                </>
+              ) : (
+                <>
+                  <KeyRound className="h-3.5 w-3.5 text-slate-500" />
+                  Account
+                  {account && account.single_pass_credits > 0 && (
+                    <span className="rounded-full bg-emerald-100 px-1.5 py-0.2 text-[10px] text-emerald-800">
+                      {account.single_pass_credits} credit
+                    </span>
+                  )}
+                </>
+              )}
+            </button>
           </div>
         </div>
       </header>
@@ -320,6 +354,18 @@ export default function HomePage() {
                 <Search className="h-4 w-4" />
                 Single Citation Inspector
               </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("search")}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold transition ${
+                  activeTab === "search"
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <BookOpen className="h-4 w-4" />
+                Find Verified Papers
+              </button>
             </div>
 
             <span className="text-xs text-slate-500">
@@ -334,8 +380,10 @@ export default function HomePage() {
               onRunAudit={handleRunAudit}
               onRunDemo={handleRunDemo}
             />
-          ) : (
+          ) : activeTab === "single" ? (
             <SingleVerifier />
+          ) : (
+            <LiteratureSearch />
           )}
         </div>
 
@@ -396,6 +444,23 @@ export default function HomePage() {
           onSelectPlan={handleCheckout}
         />
       </main>
+
+      <AccountModal
+        open={accountModalOpen}
+        account={account}
+        onClose={() => setAccountModalOpen(false)}
+        onAccountRestored={(restoredAcct, audits) => {
+          setAccount(restoredAcct);
+          setRecentAudits(audits);
+          setBanner({
+            kind: "success",
+            text:
+              restoredAcct.tier === "pro"
+                ? "CiteGuard Pro account restored across devices!"
+                : "CiteGuard account & credits restored!",
+          });
+        }}
+      />
 
       <footer className="border-t border-slate-200 bg-white py-6 text-xs text-slate-500">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 sm:px-6">

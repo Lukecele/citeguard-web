@@ -273,3 +273,71 @@ def handle_stripe_webhook(
     if not s.mark_stripe_event_processed(event_id, event_type):
         return {"received": True, "duplicate": True, "event_id": event_id}
     return {"received": True, "duplicate": False, "event_id": event_id, "event_type": event_type}
+
+
+def create_portal_session(
+    *,
+    account_id: str,
+    settings: Settings | None = None,
+    store: AuditStore | None = None,
+) -> dict[str, Any]:
+    """Create a Stripe Customer Portal session for managing Pro subscription and invoices."""
+    cfg = settings or get_settings()
+    s = store or get_store()
+    acct = s.get_or_create_account(account_id)
+    customer_id = acct.get("stripe_customer_id")
+
+    if not cfg.has_stripe:
+        raise HTTPException(status_code=503, detail="Stripe billing is not configured on this server.")
+    if not customer_id:
+        raise HTTPException(
+            status_code=400,
+            detail="No Stripe billing profile is attached to this browser yet. Restore your Access Key first if you subscribed on another device.",
+        )
+
+    stripe.api_key = cfg.stripe_secret_key
+    portal_obj = stripe.billing_portal.Session.create(
+        customer=customer_id,
+        return_url=f"{cfg.app_url}/",
+    )
+    portal = portal_obj.to_dict() if hasattr(portal_obj, "to_dict") else dict(portal_obj)
+    return {"portal_url": portal["url"]}
+
+
+def restore_from_stripe_session(
+    *,
+    session_id: str,
+    email: str,
+    settings: Settings | None = None,
+    store: AuditStore | None = None,
+) -> dict[str, Any]:
+    """Restore access to an existing paid account by verifying BOTH Stripe Session ID and matching email."""
+    cfg = settings or get_settings()
+    s = store or get_store()
+    if not cfg.has_stripe:
+        raise HTTPException(status_code=503, detail="Stripe lookup unavailable in sandbox mode.")
+
+    stripe.api_key = cfg.stripe_secret_key
+    try:
+        sess_obj = stripe.checkout.Session.retrieve(session_id.strip())
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail="Stripe Checkout Session not found.") from exc
+
+    sess = sess_obj.to_dict() if hasattr(sess_obj, "to_dict") else dict(sess_obj)
+    if sess.get("payment_status") not in {"paid", "no_payment_required"}:
+        raise HTTPException(status_code=402, detail="This Checkout session is not paid.")
+
+    cust_email = ((sess.get("customer_details") or {}).get("email") or sess.get("customer_email") or "").strip().lower()
+    if not cust_email or cust_email != (email or "").strip().lower():
+        raise HTTPException(status_code=403, detail="Email does not match the Stripe receipt email for this session.")
+
+    meta = sess.get("metadata") or {}
+    acct_id = meta.get("account_id") or sess.get("client_reference_id")
+    if not acct_id:
+        raise HTTPException(status_code=404, detail="No CiteGuard account linked to that session.")
+
+    acct = s.get_or_create_account(acct_id, email=cust_email)
+    # Backfill access_key if older paid record lacked one
+    if not acct.get("access_key"):
+        acct = s.update_account(acct_id, email=cust_email, stripe_customer_id=sess.get("customer"))
+    return acct

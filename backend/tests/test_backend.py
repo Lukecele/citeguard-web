@@ -309,3 +309,35 @@ def test_upstash_rest_client_pipeline_and_store():
         assert allowed is True and rem == 4
     assert len(calls) == 3
 
+
+def test_access_key_generation_and_cross_device_restore():
+    client = TestClient(app)
+    from app.store import get_store
+
+    store = get_store()
+    upgraded = store.update_account(
+        "pro_owner_device1",
+        tier="pro",
+        stripe_customer_id="cus_portal_test_1",
+        email="researcher@example.org",
+    )
+    key = upgraded.get("access_key")
+    assert isinstance(key, str) and key.startswith("cgk_")
+
+    # /api/account/me must expose access_key cleanly without leaking access_key_hash
+    me = client.get("/api/account/me", headers={"X-CiteGuard-Account": "pro_owner_device1"})
+    assert me.status_code == 200
+    assert me.json()["account"]["access_key"] == key
+    assert "access_key_hash" not in me.json()["account"]
+
+    # New device restores Pro tier + credits cleanly via Access Key
+    restored = client.post("/api/account/restore", json={"access_key": key})
+    assert restored.status_code == 200
+    assert restored.json()["account"]["account_id"] == "pro_owner_device1"
+    assert restored.json()["account"]["tier"] == "pro"
+
+    # Invalid key returns 404
+    bad = client.post("/api/account/restore", json={"access_key": "cgk_invalid_key_0000000"})
+    assert bad.status_code == 404
+
+

@@ -27,39 +27,74 @@ export function getOrCreateAccountId(): string {
   return generated;
 }
 
-async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = new Headers(init.headers || {});
-  headers.set("X-CiteGuard-Account", getOrCreateAccountId());
-
-  const resp = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers,
-  });
-
-  if (!resp.ok) {
-    let detail = `Request failed (${resp.status})`;
-    try {
-      const errBody = await resp.json();
-      if (errBody?.detail) {
-        detail = String(errBody.detail);
-      }
-    } catch {
-      // keep status fallback
-    }
-    throw new Error(detail);
+export function setStoredAccountId(accountId: string): void {
+  if (typeof window !== "undefined" && /^[A-Za-z0-9_-]{6,64}$/.test(accountId)) {
+    window.localStorage.setItem(STORAGE_ACCOUNT_KEY, accountId);
   }
-  return (await resp.json()) as T;
+}
+
+async function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function apiFetch<T>(
+  path: string,
+  init: RequestInit = {},
+  opts: { retries?: number; retryDelayMs?: number } = {}
+): Promise<T> {
+  const retries = opts.retries ?? 2;
+  const retryDelayMs = opts.retryDelayMs ?? 3500;
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const headers = new Headers(init.headers || {});
+    headers.set("X-CiteGuard-Account", getOrCreateAccountId());
+    try {
+      const resp = await fetch(`${API_BASE}${path}`, {
+        ...init,
+        headers,
+      });
+
+      if (resp.status >= 502 && resp.status <= 504 && attempt < retries) {
+        await sleep(retryDelayMs);
+        continue;
+      }
+
+      if (!resp.ok) {
+        let detail = `Request failed (${resp.status})`;
+        try {
+          const errBody = await resp.json();
+          if (errBody?.detail) {
+            detail = String(errBody.detail);
+          }
+        } catch {
+          // keep status fallback
+        }
+        throw new Error(detail);
+      }
+      return (await resp.json()) as T;
+    } catch (err) {
+      lastError = err;
+      const isNetworkWakeup = err instanceof TypeError;
+      if (isNetworkWakeup && attempt < retries) {
+        await sleep(retryDelayMs);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("Network error.");
 }
 
 export async function fetchHealth(): Promise<HealthInfo> {
-  return apiFetch<HealthInfo>("/api/health");
+  return apiFetch<HealthInfo>("/api/health", {}, { retries: 0 });
 }
 
 export async function fetchAccount(): Promise<{
   account: AccountInfo;
   recent_audits: RecentAuditSummary[];
 }> {
-  return apiFetch("/api/account/me");
+  return apiFetch("/api/account/me", {}, { retries: 0 });
 }
 
 export async function runAuditUpload(file: File | null, text: string): Promise<AuditReportData> {
@@ -158,4 +193,32 @@ export async function confirmCheckoutSession(sessionId: string): Promise<{
 
 export function getExportUrl(auditId: string, kind: "bibtex" | "pdf" | "json"): string {
   return `${API_BASE}/api/audit/${encodeURIComponent(auditId)}/export/${kind}`;
+}
+
+export async function searchVerifiedLiterature(
+  query: string,
+  limit = 6
+): Promise<{ query: string; count: number; results: import("./types").SearchLiteratureResult[] }> {
+  return apiFetch(`/api/search?query=${encodeURIComponent(query)}&limit=${limit}`);
+}
+
+export async function restoreAccount(payload: {
+  access_key?: string;
+  stripe_session_id?: string;
+  email?: string;
+}): Promise<{ account: AccountInfo; recent_audits: RecentAuditSummary[] }> {
+  const res = await apiFetch<{ account: AccountInfo; recent_audits: RecentAuditSummary[] }>(
+    "/api/account/restore",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  setStoredAccountId(res.account.account_id);
+  return res;
+}
+
+export async function openBillingPortal(): Promise<{ portal_url: string }> {
+  return apiFetch("/api/billing/portal", { method: "POST" });
 }

@@ -7,7 +7,9 @@ Supports two zero-cost backends out of the box:
 
 from __future__ import annotations
 
+import hashlib
 import json
+import secrets
 import sqlite3
 import threading
 import time
@@ -47,6 +49,8 @@ class AuditStore:
                     single_pass_credits integer not null default 0,
                     stripe_customer_id text,
                     stripe_subscription_id text,
+                    access_key text,
+                    access_key_hash text,
                     updated_at real not null
                 );
 
@@ -82,6 +86,11 @@ class AuditStore:
                 );
                 """
             )
+            cols = {r[1] for r in cur.execute("pragma table_info(accounts)").fetchall()}
+            if "access_key" not in cols:
+                cur.execute("alter table accounts add column access_key text")
+            if "access_key_hash" not in cols:
+                cur.execute("alter table accounts add column access_key_hash text")
             self._conn.commit()
 
     def get_or_create_account(self, account_id: str, email: str | None = None) -> dict[str, Any]:
@@ -163,12 +172,18 @@ class AuditStore:
             acct["stripe_subscription_id"] = stripe_subscription_id
         if email:
             acct["email"] = email
+        if (acct.get("tier") == "pro" or int(acct.get("single_pass_credits", 0)) > 0 or acct.get("stripe_customer_id")) and not acct.get("access_key"):
+            token = f"cgk_{secrets.token_urlsafe(18)}"
+            acct["access_key"] = token
+            acct["access_key_hash"] = hashlib.sha256(token.encode("utf-8")).hexdigest()
         acct["updated_at"] = time.time()
 
         if self.backend == "upstash" and self.cache.upstash:
             self.cache.set_json(f"cg:acct:{acct['account_id']}", acct)
             if acct.get("stripe_customer_id"):
                 self.cache.set_json(f"cg:stripe_cus:{acct['stripe_customer_id']}", acct["account_id"])
+            if acct.get("access_key_hash"):
+                self.cache.set_json(f"cg:keyhash:{acct['access_key_hash']}", acct["account_id"])
             return acct
 
         assert self._conn is not None
@@ -177,7 +192,8 @@ class AuditStore:
                 """
                 update accounts
                 set email = ?, tier = ?, single_pass_credits = ?,
-                    stripe_customer_id = ?, stripe_subscription_id = ?, updated_at = ?
+                    stripe_customer_id = ?, stripe_subscription_id = ?,
+                    access_key = ?, access_key_hash = ?, updated_at = ?
                 where account_id = ?
                 """,
                 (
@@ -186,12 +202,30 @@ class AuditStore:
                     acct["single_pass_credits"],
                     acct.get("stripe_customer_id"),
                     acct.get("stripe_subscription_id"),
+                    acct.get("access_key"),
+                    acct.get("access_key_hash"),
                     acct["updated_at"],
                     acct["account_id"],
                 ),
             )
             self._conn.commit()
         return acct
+
+    def find_account_by_access_key(self, access_key: str) -> dict[str, Any] | None:
+        raw = (access_key or "").strip()
+        if not raw.startswith("cgk_") or len(raw) < 16:
+            return None
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+        if self.backend == "upstash" and self.cache.upstash:
+            aid = self.cache.get_json(f"cg:keyhash:{digest}")
+            return self.get_or_create_account(str(aid)) if aid else None
+        assert self._conn is not None
+        with self._lock:
+            row = self._conn.execute(
+                "select * from accounts where access_key_hash = ? limit 1",
+                (digest,),
+            ).fetchone()
+            return dict(row) if row else None
 
     def find_account_by_stripe_customer(self, customer_id: str) -> str | None:
         if not customer_id:

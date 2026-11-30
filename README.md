@@ -6,7 +6,9 @@ Upload a manuscript (`.pdf`, `.docx`, `.tex`, `.bib`, `.md`, `.txt`) or paste LL
 
 ## Architecture & Zero-Cost Commercial Free-Tier Stack
 
-- **Frontend:** Next.js 15 + React 19 + Tailwind CSS v4 (`output: "export"`, commercial-friendly deployment on **Cloudflare Pages Free** with unlimited static bandwidth, or Netlify Free).
+- **Live Web App:** `https://lucacelebrano.me/citeguard/` (Pages static export, `/terms/`, `/privacy/`, `/refunds/`)
+- **Live API:** `https://citeguard-web-api.onrender.com` (Render Docker via `render.yaml`)
+- **Frontend:** Next.js 15 + React 19 + Tailwind CSS v4 (`output: "export"`), cold-start wake-up polling & retries, plus cross-device `cgk_...` Access Key & Stripe Customer Portal management.
 - **Backend:** Python 3.13 + FastAPI wrapping `citeguard_mcp.verifier` with PDF line-wrap DOI healing (`pymupdf`), Word `.docx` hyperlink & table parsing (`python-docx`), balanced-brace BibTeX & prose `(Author, Year)` chimera extraction, Clean `.bib` export, and vector **Citation Integrity Certificate PDF** generation (`pymupdf.Story`). Deployable via Docker on **Koyeb** or **Render**.
 - **Cache, Rate Limiter & Serverless Store:** **Upstash Redis REST API** (Free tier: 250 MB storage, 500k commands/month, 10 GB bandwidth, zero idle sleep), with local in-memory TTL + SQLite zero-config fallback for local development.
 - **Relational Schema (Optional Long-Term Postgres):** Ready-to-apply Supabase / Neon PostgreSQL migration + strict Row-Level Security (`supabase/migrations/001_init.sql`).

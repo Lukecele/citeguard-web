@@ -84,6 +84,31 @@ export interface AccountInfo {
   email?: string | null;
   tier: "free" | "pro";
   single_pass_credits: number;
+  stripe_customer_id?: string | null;
+  access_key?: string | null;
+}
+
+export interface SearchLiteratureResult {
+  registry: string;
+  title: string;
+  authors: string[];
+  year?: number | null;
+  journal?: string | null;
+  doi?: string | null;
+  pmid?: string | null;
+  url?: string | null;
+  open_access_url?: string | null;
+  citation_count?: number;
+  is_retracted?: boolean;
+  clinical_metrics?: {
+    sample_sizes?: string[];
+    hazard_ratios?: string[];
+    confidence_intervals?: string[];
+    p_values?: string[];
+    targets?: string[];
+  };
+  bibtex?: string;
+  apa?: string;
 }
 
 export interface HealthInfo {

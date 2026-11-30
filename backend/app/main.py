@@ -19,7 +19,13 @@ from pydantic import BaseModel, Field
 
 from . import __version__
 from .auditor import DEMO_MANUSCRIPT_TEXT, _public_audit_view, run_document_audit, unlock_existing_audit
-from .billing import confirm_checkout_session, create_checkout_session, handle_stripe_webhook
+from .billing import (
+    confirm_checkout_session,
+    create_checkout_session,
+    create_portal_session,
+    handle_stripe_webhook,
+    restore_from_stripe_session,
+)
 from .cache import get_cache
 from .config import get_settings
 from .exporter import generate_clean_bibtex, generate_pdf_certificate
@@ -58,6 +64,12 @@ class CheckoutRequest(BaseModel):
 
 class ConfirmCheckoutRequest(BaseModel):
     session_id: str
+
+
+class RestoreAccountRequest(BaseModel):
+    access_key: str | None = Field(default=None, max_length=128)
+    stripe_session_id: str | None = Field(default=None, max_length=128)
+    email: str | None = Field(default=None, max_length=254)
 
 
 def _verify_supabase_hs256_jwt(token: str, secret: str) -> str | None:
@@ -124,6 +136,12 @@ def health() -> dict[str, Any]:
     }
 
 
+def _sanitize_account(acct: dict[str, Any]) -> dict[str, Any]:
+    clean = dict(acct)
+    clean.pop("access_key_hash", None)
+    return clean
+
+
 @app.get("/api/account/me")
 def get_account_profile(
     authorization: str | None = Header(default=None),
@@ -133,7 +151,7 @@ def get_account_profile(
     store = get_store()
     acct = store.get_or_create_account(account_id)
     audits = store.list_audits_for_account(account_id, limit=12)
-    return {"account": acct, "recent_audits": audits}
+    return {"account": _sanitize_account(acct), "recent_audits": audits}
 
 
 @app.post("/api/audit")
@@ -194,10 +212,21 @@ def create_demo_audit(
 
 
 @app.get("/api/audit/{audit_id}")
-def get_audit(audit_id: str) -> dict[str, Any]:
-    audit = get_store().get_audit(audit_id)
+def get_audit(
+    audit_id: str,
+    authorization: str | None = Header(default=None),
+    x_citeguard_account: str | None = Header(default=None),
+) -> dict[str, Any]:
+    store = get_store()
+    audit = store.get_audit(audit_id)
     if not audit:
         raise HTTPException(status_code=404, detail="Audit report not found.")
+    if not audit.get("is_unlocked") and (authorization or x_citeguard_account):
+        account_id = _resolve_account_id(authorization, x_citeguard_account)
+        if audit.get("account_id") == account_id:
+            acct = store.get_or_create_account(account_id)
+            if acct.get("tier") == "pro":
+                return unlock_existing_audit(audit_id, unlock_source="pro", store=store) or _public_audit_view(audit)
     return _public_audit_view(audit)
 
 
@@ -313,6 +342,36 @@ def billing_confirm_session(
 ) -> dict[str, Any]:
     account_id = _resolve_account_id(authorization, x_citeguard_account)
     return confirm_checkout_session(session_id=req.session_id, account_id=account_id)
+
+
+@app.post("/api/account/restore")
+def restore_account(
+    req: RestoreAccountRequest,
+    request: Request,
+) -> dict[str, Any]:
+    _enforce_rate_limit(request)
+    store = get_store()
+    if req.access_key:
+        acct = store.find_account_by_access_key(req.access_key)
+        if not acct:
+            raise HTTPException(status_code=404, detail="Invalid or unrecognized CiteGuard Access Key.")
+        return {"account": _sanitize_account(acct), "recent_audits": store.list_audits_for_account(acct["account_id"], limit=12)}
+    if req.stripe_session_id and req.email:
+        acct = restore_from_stripe_session(session_id=req.stripe_session_id, email=req.email)
+        return {"account": _sanitize_account(acct), "recent_audits": store.list_audits_for_account(acct["account_id"], limit=12)}
+    raise HTTPException(
+        status_code=400,
+        detail="Provide a CiteGuard Access Key (cgk_...) or both your Stripe email and Checkout Session ID.",
+    )
+
+
+@app.post("/api/billing/portal")
+def billing_portal(
+    authorization: str | None = Header(default=None),
+    x_citeguard_account: str | None = Header(default=None),
+) -> dict[str, Any]:
+    account_id = _resolve_account_id(authorization, x_citeguard_account)
+    return create_portal_session(account_id=account_id)
 
 
 @app.post("/api/billing/webhook")
