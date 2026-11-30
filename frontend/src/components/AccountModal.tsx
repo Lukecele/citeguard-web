@@ -104,7 +104,7 @@ export default function AccountModal({
                     Pro Unlimited (€15/mo)
                   </>
                 ) : (
-                  `Free Tier (${account?.single_pass_credits || 0} Single Pass credits)`
+                  `Free Plan · ${account?.single_pass_credits || 0} Paper Passes`
                 )}
               </span>
             </div>

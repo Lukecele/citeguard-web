@@ -78,6 +78,18 @@ export default function AuditReport({
     URL.revokeObjectURL(url);
   };
 
+  const unlockLabelMap: Record<string, string> = {
+    free_tier: "Complete",
+    single_pass: "Paper Pass Unlocked",
+    stripe_checkout: "Paper Pass Unlocked",
+    pro: "Pro Unlocked",
+  };
+  const unlockLabel = unlockLabelMap[audit.unlock_source] || "Unlocked";
+  const formattedRuntime =
+    audit.elapsed_ms >= 1000
+      ? `${(audit.elapsed_ms / 1000).toFixed(1)}s`
+      : `${Math.round(audit.elapsed_ms)} ms`;
+
   return (
     <section className="space-y-6">
       {/* Executive Summary Card */}
@@ -91,7 +103,7 @@ export default function AuditReport({
               <h2 className="text-xl font-bold text-slate-900">{audit.filename}</h2>
               {audit.is_unlocked ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 border border-emerald-200">
-                  Unlocked ({audit.unlock_source})
+                  {unlockLabel}
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800 border border-amber-200">
@@ -100,7 +112,7 @@ export default function AuditReport({
               )}
             </div>
             <p className="mt-1.5 text-xs font-mono text-slate-500">
-              Audit ID: {audit.audit_id} · Cert Hash: {audit.verification_hash} · Runtime: {audit.elapsed_ms} ms
+              Certificate Hash: {audit.verification_hash} · Verified in {formattedRuntime}
             </p>
           </div>
 
@@ -353,7 +365,7 @@ export default function AuditReport({
                   Audit the remaining {audit.locked_citations} references + export clean BibTeX &amp; PDF Certificate
                 </h3>
                 <p className="mt-1.5 max-w-2xl text-sm text-slate-300">
-                  Free tier verifies up to {audit.free_limit} citations per paper. Unlock this complete
+                  Free preview checks up to {audit.free_limit} citations per paper. Unlock this complete
                   manuscript with a one-time €7 Single Paper Pass, or go Pro for unlimited papers.
                   Secure checkout via Stripe (Cards, SEPA, Apple Pay, Google Pay).
                 </p>

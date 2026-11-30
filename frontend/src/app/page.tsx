@@ -218,7 +218,7 @@ export default function HomePage() {
                   CiteGuard
                 </span>
                 <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-mono font-bold text-emerald-700 border border-emerald-200">
-                  WEB BETA
+                  WEB
                 </span>
               </div>
               <p className="text-[11px] text-slate-500">
@@ -244,19 +244,19 @@ export default function HomePage() {
             </a>
             {health ? (
               <span
-                title={`Storage: ${health.storage_backend} | Stripe: ${health.stripe_mode}`}
-                className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/70 px-2.5 py-1 text-[11px] font-mono text-emerald-800"
+                title="Crossref, DataCite, PubMed, OpenAlex & arXiv connected"
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/70 px-2.5 py-1 text-[11px] font-medium text-emerald-800"
               >
                 <Database className="h-3 w-3 text-emerald-600" />
-                {health.cache_backend === "upstash_redis" ? "Upstash Redis" : "Engine Online"}
+                Registries Live
               </span>
             ) : engineWaking ? (
               <span
-                title="Waking serverless container on Render Free tier (~30s first load)"
-                className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-mono text-amber-800"
+                title="Connecting to citation verification registries"
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-800"
               >
                 <Loader2 className="h-3 w-3 animate-spin" />
-                Waking engine...
+                Connecting...
               </span>
             ) : null}
 
