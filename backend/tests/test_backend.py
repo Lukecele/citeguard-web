@@ -409,5 +409,13 @@ def test_pdf_links_docx_footnotes_latex_bibitem_and_overleaf_zip():
     assert orphan_res["verdict"] == "FABRICATED_OR_UNRESOLVED"
     assert "missing from your uploaded .bib" in orphan_res["issues"][0]
 
+    # 4. Scanned/image-only blank PDF raises helpful ValueError instead of silent 0 citations
+    import pytest
+    blank_pdf = pymupdf.open()
+    blank_pdf.new_page()
+    with pytest.raises(ValueError) as exc:
+        extract_text_from_uploads([("scanned.pdf", blank_pdf.tobytes())])
+    assert "scanned image" in str(exc.value).lower()
+
 
 

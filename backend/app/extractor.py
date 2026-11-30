@@ -129,6 +129,7 @@ def extract_text_from_upload(
         parts: list[str] = []
         link_uris: list[str] = []
         with pymupdf.open(stream=raw_bytes, filetype="pdf") as doc:
+            page_count = len(doc)
             for page in doc:
                 parts.append(page.get_text("text", sort=True))
                 for link in page.get_links():
@@ -139,6 +140,11 @@ def extract_text_from_upload(
                     ):
                         link_uris.append(uri)
         combined = "\n".join(parts)
+        if page_count > 0 and len(combined.strip()) < 15 and not link_uris:
+            raise ValueError(
+                "This PDF appears to be a scanned image without a selectable text layer. "
+                "Please upload a text-based PDF, DOCX, LaTeX (.tex/.bib/.zip), or Markdown file."
+            )
         if link_uris:
             combined += "\n" + "\n".join(f"[PDF Link: {u}]" for u in dict.fromkeys(link_uris))
         return _rejoin_pdf_wrapped_dois(combined), "pdf"
