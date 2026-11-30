@@ -5,11 +5,6 @@ import type {
   HealthInfo,
   RecentAuditSummary,
 } from "./types";
-import {
-  getBuiltInForensicDemo,
-  runBrowserTextAuditFallback,
-  verifySingleBrowserFallback,
-} from "./clientFallback";
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const STORAGE_ACCOUNT_KEY = "citeguard_account_id_v1";
@@ -42,8 +37,8 @@ async function apiFetch<T>(
   init: RequestInit = {},
   opts: { retries?: number; retryDelayMs?: number } = {}
 ): Promise<T> {
-  const retries = opts.retries ?? 2;
-  const retryDelayMs = opts.retryDelayMs ?? 3500;
+  const retries = opts.retries ?? 5;
+  const retryDelayMs = opts.retryDelayMs ?? 5000;
   let lastError: unknown;
 
   for (let attempt = 0; attempt <= retries; attempt++) {
@@ -105,29 +100,14 @@ export async function runAuditUpload(file: File | null, text: string): Promise<A
   if (text.trim()) {
     formData.append("text", text.trim());
   }
-  try {
-    return await apiFetch<AuditReportData>("/api/audit", {
-      method: "POST",
-      body: formData,
-    });
-  } catch (err) {
-    if (text.trim()) {
-      return runBrowserTextAuditFallback(text.trim(), "pasted-manuscript.txt");
-    }
-    if (file && /\.(bib|tex|md|txt)$/i.test(file.name)) {
-      const raw = await file.text();
-      return runBrowserTextAuditFallback(raw, file.name);
-    }
-    throw err;
-  }
+  return apiFetch<AuditReportData>("/api/audit", {
+    method: "POST",
+    body: formData,
+  });
 }
 
 export async function runDemoAudit(): Promise<AuditReportData> {
-  try {
-    return await apiFetch<AuditReportData>("/api/audit/demo", { method: "POST" });
-  } catch {
-    return getBuiltInForensicDemo();
-  }
+  return apiFetch<AuditReportData>("/api/audit/demo", { method: "POST" });
 }
 
 export async function fetchAuditById(auditId: string): Promise<AuditReportData> {
@@ -146,15 +126,11 @@ export async function verifySingleCitation(payload: {
   claimed_author?: string;
   claimed_year?: number;
 }): Promise<CitationResult> {
-  try {
-    return await apiFetch<CitationResult>("/api/verify/single", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-  } catch {
-    return verifySingleBrowserFallback(payload);
-  }
+  return apiFetch<CitationResult>("/api/verify/single", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function createCheckout(payload: {
@@ -170,9 +146,7 @@ export async function createCheckout(payload: {
     });
   } catch (err) {
     if (err instanceof TypeError) {
-      throw new Error(
-        "Stripe Checkout backend is initializing. Use the free preview now or contact luca.celebrano1@gmail.com for early access."
-      );
+      throw new Error("Could not reach the payment server while waking up. Please retry in a few seconds.");
     }
     throw err;
   }

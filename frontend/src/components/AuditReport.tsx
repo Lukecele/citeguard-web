@@ -56,28 +56,6 @@ export default function AuditReport({
     setTimeout(() => setCopiedId(null), 1800);
   };
 
-  const isClientFallbackAudit =
-    audit.audit_id.startsWith("aud_forensic_demo") || audit.audit_id.startsWith("aud_edge_");
-
-  const downloadLocalBibtex = () => {
-    const blocks = audit.results
-      .map((r, i) =>
-        r.verdict === "VERIFIED" && r.bibtex
-          ? `% [${i + 1}] VERIFIED via ${r.registry}\n${r.bibtex}`
-          : `% [${i + 1}] FLAGGED (${r.verdict}): ${(r.issues || []).join(" | ")}`
-      )
-      .join("\n\n");
-    const blob = new Blob([`% CiteGuard Web Verified BibTeX\n\n${blocks}\n`], {
-      type: "application/x-bibtex;charset=utf-8",
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${audit.audit_id}_verified.bib`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
   const unlockLabelMap: Record<string, string> = {
     free_tier: "Complete",
     single_pass: "Paper Pass Unlocked",
@@ -119,33 +97,20 @@ export default function AuditReport({
           <div className="flex flex-wrap items-center gap-2">
             {audit.is_unlocked ? (
               <>
-                {isClientFallbackAudit ? (
-                  <button
-                    type="button"
-                    onClick={downloadLocalBibtex}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
-                  >
-                    <FileCode2 className="h-4 w-4 text-emerald-700" />
-                    Download Clean .bib
-                  </button>
-                ) : (
-                  <>
-                    <a
-                      href={getExportUrl(audit.audit_id, "bibtex")}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
-                    >
-                      <FileCode2 className="h-4 w-4 text-emerald-700" />
-                      Download Clean .bib
-                    </a>
-                    <a
-                      href={getExportUrl(audit.audit_id, "pdf")}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
-                    >
-                      <Award className="h-4 w-4 text-emerald-400" />
-                      Certificate .pdf
-                    </a>
-                  </>
-                )}
+                <a
+                  href={getExportUrl(audit.audit_id, "bibtex")}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                >
+                  <FileCode2 className="h-4 w-4 text-emerald-700" />
+                  Download Clean .bib
+                </a>
+                <a
+                  href={getExportUrl(audit.audit_id, "pdf")}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                >
+                  <Award className="h-4 w-4 text-emerald-400" />
+                  Certificate .pdf
+                </a>
               </>
             ) : (
               <button
