@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import concurrent.futures
 import hashlib
+import json
+import re
+import threading
 import time
+import urllib.parse
+import urllib.request
 import uuid
 from typing import Any
 
@@ -50,7 +55,156 @@ def _cache_key(item: dict[str, Any]) -> str:
         ]
     )
     digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
-    return f"cg:verify:v1:{digest}"
+    return f"cg:verify:v2:{digest}"
+
+
+_PUBMED_THROTTLE_LOCK = threading.Lock()
+_LAST_PUBMED_CALL = 0.0
+_STOP_CONTEXT_WORDS = {
+    "about", "after", "among", "before", "cells", "clinical", "during", "from",
+    "have", "into", "models", "patients", "study", "that", "their", "these",
+    "this", "through", "tumors", "tumor", "with", "year", "years", "mesi",
+    "giorni", "cellule", "tumori", "solidi", "stato", "fermo",
+}
+
+
+def _http_get_json_light(url: str, timeout: float = 8.0) -> dict[str, Any] | None:
+    for attempt in range(2):
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={"User-Agent": "CiteGuardWeb/1.0 (mailto:luca.celebrano1@gmail.com)"},
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8", errors="replace"))
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429 and attempt == 0:
+                time.sleep(0.9)
+                continue
+            return None
+        except Exception:
+            return None
+    return None
+
+
+def _pubmed_get_json(url: str) -> dict[str, Any] | None:
+    global _LAST_PUBMED_CALL
+    with _PUBMED_THROTTLE_LOCK:
+        elapsed = time.monotonic() - _LAST_PUBMED_CALL
+        if elapsed < 0.36:
+            time.sleep(0.36 - elapsed)
+        _LAST_PUBMED_CALL = time.monotonic()
+        return _http_get_json_light(url)
+
+
+def _pubmed_esearch(term: str, retmax: int = 5) -> list[str]:
+    url = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?" + urllib.parse.urlencode(
+        {"db": "pubmed", "term": term, "retmode": "json", "retmax": str(retmax)}
+    )
+    data = _pubmed_get_json(url)
+    return list((data or {}).get("esearchresult", {}).get("idlist") or [])
+
+
+def _pick_best_pubmed_candidate(pmids: list[str], meta: dict[str, Any], raw_context: str) -> str:
+    if len(pmids) <= 1:
+        return pmids[0]
+    url = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?" + urllib.parse.urlencode(
+        {"db": "pubmed", "id": ",".join(pmids[:6]), "retmode": "json"}
+    )
+    summary = _pubmed_get_json(url)
+    result_map = (summary or {}).get("result") or {}
+
+    coauthors = [c.lower() for c in (meta.get("coauthors") or [])]
+    hint_text = f"{meta.get('hint') or ''} {raw_context or ''}".lower()
+    hint_tokens = {
+        tok for tok in re.findall(r"[a-z0-9]{3,}", hint_text) if tok not in _STOP_CONTEXT_WORDS
+    }
+
+    best_id = pmids[0]
+    best_score = -1
+    for pmid in pmids[:6]:
+        entry = result_map.get(str(pmid))
+        if not isinstance(entry, dict):
+            continue
+        title = str(entry.get("title") or "").lower()
+        authors_str = " ".join(
+            str(a.get("name") or "").lower() for a in (entry.get("authors") or [])
+        )
+        score = 0
+        for ca in coauthors:
+            if ca and ca in authors_str:
+                score += 4
+        for tok in hint_tokens:
+            if tok in title or tok in authors_str:
+                score += 2
+        if score > best_score:
+            best_score = score
+            best_id = str(pmid)
+    return best_id
+
+
+def _verify_slide_shorthand(item: dict[str, Any]) -> dict[str, Any]:
+    meta = item.get("slide_meta") or {}
+    author = str(meta.get("author") or item.get("claimed_author") or "").strip()
+    journal = str(meta.get("journal") or "").strip()
+    year = meta.get("year") or item.get("claimed_year")
+    raw_context = str(item.get("raw_context") or "")
+
+    pmids: list[str] = []
+    if author and journal and year:
+        pmids = _pubmed_esearch(f'{author}[1au] AND "{journal}"[Journal] AND {year}[dp]')
+        if not pmids:
+            pmids = _pubmed_esearch(f'{author}[Author] AND "{journal}"[Journal] AND {year}[dp]')
+
+    if pmids:
+        chosen_pmid = _pick_best_pubmed_candidate(pmids, meta, raw_context)
+        res: dict[str, Any] = {}
+        for attempt in range(2):
+            with _PUBMED_THROTTLE_LOCK:
+                global _LAST_PUBMED_CALL
+                elapsed = time.monotonic() - _LAST_PUBMED_CALL
+                if elapsed < 0.40:
+                    time.sleep(0.40 - elapsed)
+                _LAST_PUBMED_CALL = time.monotonic()
+            res = verify_citation(f"PMID:{chosen_pmid}", claimed_author=author, claimed_year=year)
+            if res.get("verdict") != "REGISTRY_UNAVAILABLE" or attempt == 1:
+                break
+            time.sleep(0.9)
+        res["identifier_type"] = "slide_shorthand"
+        res["query"] = item.get("source_label") or item.get("identifier")
+        return res
+
+    # Fallback to Crossref structured lookup for non-biomedical venues
+    if author and journal and year:
+        params = urllib.parse.urlencode(
+            {
+                "query.author": author,
+                "query.container-title": journal,
+                "filter": f"from-pub-date:{year}-01-01,until-pub-date:{year}-12-31",
+                "rows": "5",
+                "mailto": "luca.celebrano1@gmail.com",
+            }
+        )
+        cr = _http_get_json_light(f"https://api.crossref.org/works?{params}")
+        for cand in (cr or {}).get("message", {}).get("items", []):
+            authors = [str(a.get("family") or "").lower() for a in cand.get("author", [])]
+            doi = cand.get("DOI")
+            if doi and any(author.lower() == fam for fam in authors):
+                res = verify_citation(doi, claimed_author=author, claimed_year=year)
+                res["identifier_type"] = "slide_shorthand"
+                res["query"] = item.get("source_label") or item.get("identifier")
+                return res
+
+    return {
+        "verified": False,
+        "verdict": "FABRICATED_OR_UNRESOLVED",
+        "identifier_type": "slide_shorthand",
+        "query": item.get("source_label") or item.get("identifier"),
+        "issues": [
+            f"No matching work found in PubMed or Crossref for slide citation '{item.get('source_label')}'."
+        ],
+        "recommendation": "Verify author surname, abbreviated journal name, and year or provide an explicit DOI/PMID.",
+    }
 
 
 def verify_item_cached(item: dict[str, Any], cache: CacheService | None = None) -> dict[str, Any]:
@@ -80,12 +234,47 @@ def verify_item_cached(item: dict[str, Any], cache: CacheService | None = None) 
         result["cached"] = True
         return result
 
-    res = verify_citation(
-        item["identifier"],
-        claimed_title=item.get("claimed_title"),
-        claimed_author=item.get("claimed_author"),
-        claimed_year=item.get("claimed_year"),
-    )
+    if str(item.get("identifier", "")).startswith("SLIDE_REF:"):
+        res = _verify_slide_shorthand(item)
+    else:
+        res = verify_citation(
+            item["identifier"],
+            claimed_title=item.get("claimed_title"),
+            claimed_author=item.get("claimed_author"),
+            claimed_year=item.get("claimed_year"),
+        )
+
+    # Fix false CHIMERA AUTHOR MISMATCH on 2-letter surnames (e.g. Wu, Li, He, Xu)
+    claimed_author = str(item.get("claimed_author") or "").strip()
+    record_authors = (res.get("record") or {}).get("authors") or []
+    if (
+        claimed_author
+        and record_authors
+        and res.get("verdict") == "CHIMERA_MISMATCH"
+        and any("CHIMERA AUTHOR MISMATCH" in str(i) for i in (res.get("issues") or []))
+    ):
+        claimed_toks = [t.lower() for t in re.findall(r"[A-Za-z\u00C0-\u024F]{2,}", claimed_author)]
+        actual_toks = {
+            t.lower()
+            for a in record_authors
+            for t in re.findall(r"[A-Za-z\u00C0-\u024F]{2,}", str(a))
+        }
+        if claimed_toks and any(tok in actual_toks for tok in claimed_toks):
+            remaining_issues = [
+                i for i in (res.get("issues") or []) if "CHIMERA AUTHOR MISMATCH" not in str(i)
+            ]
+            res["issues"] = remaining_issues
+            checks = dict(res.get("checks") or {})
+            checks["author_match"] = True
+            res["checks"] = checks
+            if not remaining_issues:
+                if (res.get("record") or {}).get("is_retracted"):
+                    res["verdict"] = "RETRACTED"
+                    res["verified"] = False
+                else:
+                    res["verdict"] = "VERIFIED"
+                    res["verified"] = True
+                    res["recommendation"] = "Verified against official scholarly registry."
     res["source_label"] = item.get("source_label")
     res["raw_context"] = item.get("raw_context")
     res["claimed"] = {
@@ -160,6 +349,7 @@ def run_document_audit(
     total = len(items)
 
     unlimited = force_unlock or is_pro or total <= cfg.free_citation_limit
+    exports_unlocked = bool(force_unlock or is_pro)
     active_items = items if unlimited else items[: cfg.free_citation_limit]
     pending_items = [] if unlimited else items[cfg.free_citation_limit :]
     unlock_source = "pro" if is_pro else ("stripe_checkout" if force_unlock else "free_tier")
@@ -182,6 +372,7 @@ def run_document_audit(
         "file_format": file_format,
         "free_limit": cfg.free_citation_limit,
         "is_unlocked": unlimited,
+        "exports_unlocked": exports_unlocked,
         "unlock_source": unlock_source,
         "verification_hash": f"CG-{digest}",
         "elapsed_ms": elapsed_ms,
@@ -217,7 +408,12 @@ def unlock_existing_audit(
     audit = s.get_audit(audit_id)
     if not audit:
         return None
-    if audit.get("is_unlocked"):
+    already_exported = bool(
+        audit.get("exports_unlocked")
+        if "exports_unlocked" in audit
+        else (audit.get("is_unlocked") and audit.get("unlock_source") != "free_tier")
+    )
+    if already_exported:
         return _public_audit_view(audit)
 
     pending = audit.get("pending_items") or []
@@ -233,6 +429,7 @@ def unlock_existing_audit(
     audit["pending_items"] = []
     audit["locked_previews"] = []
     audit["is_unlocked"] = True
+    audit["exports_unlocked"] = True
     audit["unlock_source"] = unlock_source
     audit["summary"] = (
         f"Unlocked & audited all {stats['audited_citations']} citation(s): "

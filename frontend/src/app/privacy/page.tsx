@@ -53,6 +53,13 @@ export default function PrivacyPage() {
               <li>
                 <strong>Technical Rate-Limiting Data:</strong> Client IP addresses are processed transiently in rolling 60-second windows solely to prevent automated abuse.
               </li>
+              <li>
+                <strong>Privacy-First Aggregate Telemetry:</strong> Page navigation and anonymous usage statistics are measured through Google Analytics 4 / Tag Manager without advertising trackers or behavioral profiling (see our{" "}
+                <a href="https://lucacelebrano.me/cookie-policy.html" className="text-emerald-700 underline">
+                  Cookie Policy
+                </a>
+                ).
+              </li>
             </ul>
           </section>
 
@@ -61,6 +68,7 @@ export default function PrivacyPage() {
             <ul className="list-disc pl-5 space-y-1.5">
               <li><strong>Stripe Payments Europe, Ltd.</strong> — Payment processing and invoicing.</li>
               <li><strong>Upstash, Inc.</strong> — Encrypted TLS key-value caching of citation audit records.</li>
+              <li><strong>Google Ireland Ltd. (GA4 / GTM)</strong> — Aggregate, non-advertising traffic statistics.</li>
               <li><strong>Public Scientific Registries (Crossref, DataCite, NCBI PubMed, OpenAlex, arXiv)</strong> — Only public bibliographic identifiers/titles are queried to verify citation integrity.</li>
             </ul>
           </section>

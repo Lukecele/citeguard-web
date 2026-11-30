@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Script from "next/script";
 import { JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
 
@@ -105,6 +106,23 @@ export default function RootLayout({
   return (
     <html lang="en" className={`${jakarta.variable} ${jetbrains.variable}`}>
       <body className="min-h-screen bg-slate-50 text-slate-900 selection:bg-emerald-200 selection:text-slate-950">
+        <Script
+          id="gtm-base"
+          src="https://www.googletagmanager.com/gtm.js?id=GTM-KV9V8M5P"
+          strategy="afterInteractive"
+        />
+        <Script
+          id="ga4-base"
+          src="https://www.googletagmanager.com/gtag/js?id=G-6RT99XYZ3Z"
+          strategy="afterInteractive"
+        />
+        <Script id="ga4-config" strategy="afterInteractive">
+          {`window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-6RT99XYZ3Z');
+gtag('config', 'GTM-KV9V8M5P');`}
+        </Script>
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: JSON.stringify(SOFTWARE_JSON_LD) }}

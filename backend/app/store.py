@@ -325,6 +325,11 @@ class AuditStore:
             "locked_citations": audit.get("locked_citations", 0),
             "integrity_score": audit.get("integrity_score", 100.0),
             "is_unlocked": bool(audit.get("is_unlocked")),
+            "exports_unlocked": bool(
+                audit.get("exports_unlocked")
+                if "exports_unlocked" in audit
+                else (audit.get("is_unlocked") and audit.get("unlock_source") != "free_tier")
+            ),
             "unlock_source": audit.get("unlock_source"),
             "created_at": audit.get("created_at"),
         }

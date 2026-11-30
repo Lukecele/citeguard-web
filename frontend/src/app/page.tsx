@@ -131,12 +131,23 @@ export default function HomePage() {
     }
   }, [refreshState]);
 
+  const trackEvent = (name: string, params: Record<string, string | number>) => {
+    const w = typeof window !== "undefined" ? (window as Window & { gtag?: (...a: unknown[]) => void }) : null;
+    if (w && typeof w.gtag === "function") {
+      w.gtag("event", name, params);
+    }
+  };
+
   const handleRunAudit = async (files: File[], text: string) => {
     setLoadingAudit(true);
     setBanner(null);
     try {
       const report = await runAuditUpload(files, text);
       setCurrentAudit(report);
+      trackEvent("audit_completed", {
+        file_format: report.file_format,
+        total_citations: report.total_citations,
+      });
       void refreshState();
     } catch (err) {
       setBanner({
@@ -168,6 +179,7 @@ export default function HomePage() {
   const handleCheckout = async (plan: "single_pass" | "pro_monthly") => {
     setCheckoutLoading(plan);
     setBanner(null);
+    trackEvent("checkout_started", { plan });
     try {
       const res = await createCheckout({
         plan,
@@ -425,12 +437,14 @@ export default function HomePage() {
                   </div>
                   <span
                     className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                      ra.is_unlocked
+                      ra.exports_unlocked
                         ? "bg-emerald-50 text-emerald-700"
-                        : "bg-amber-50 text-amber-800"
+                        : ra.locked_citations > 0
+                          ? "bg-amber-50 text-amber-800"
+                          : "bg-slate-100 text-slate-600"
                     }`}
                   >
-                    {ra.is_unlocked ? "Unlocked" : "Preview"}
+                    {ra.exports_unlocked ? "Unlocked" : ra.locked_citations > 0 ? "Preview" : "Free"}
                   </span>
                 </button>
               ))}

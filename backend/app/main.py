@@ -227,6 +227,12 @@ def create_demo_audit(
     )
 
 
+def _has_export_access(audit: dict[str, Any]) -> bool:
+    if "exports_unlocked" in audit:
+        return bool(audit.get("exports_unlocked"))
+    return bool(audit.get("is_unlocked") and audit.get("unlock_source") != "free_tier")
+
+
 @app.get("/api/audit/{audit_id}")
 def get_audit(
     audit_id: str,
@@ -237,7 +243,7 @@ def get_audit(
     audit = store.get_audit(audit_id)
     if not audit:
         raise HTTPException(status_code=404, detail="Audit report not found.")
-    if not audit.get("is_unlocked") and (authorization or x_citeguard_account):
+    if not _has_export_access(audit) and (authorization or x_citeguard_account):
         account_id = _resolve_account_id(authorization, x_citeguard_account)
         if audit.get("account_id") == account_id:
             acct = store.get_or_create_account(account_id)
@@ -258,7 +264,7 @@ def unlock_with_credit(
     audit = store.get_audit(audit_id)
     if not audit:
         raise HTTPException(status_code=404, detail="Audit not found.")
-    if audit.get("is_unlocked"):
+    if _has_export_access(audit):
         return _public_audit_view(audit)
     if acct.get("tier") == "pro":
         return unlock_existing_audit(audit_id, unlock_source="pro", store=store) or {}
@@ -273,10 +279,10 @@ def export_audit_bibtex(audit_id: str) -> Response:
     audit = get_store().get_audit(audit_id)
     if not audit:
         raise HTTPException(status_code=404, detail="Audit not found.")
-    if not audit.get("is_unlocked"):
+    if not _has_export_access(audit):
         raise HTTPException(
             status_code=402,
-            detail="Unlock full manuscript audit (€7 Single Paper Pass or Pro) to export complete verified .bib.",
+            detail="Unlock exports (€7 Single Paper Pass or Pro) to download complete verified .bib.",
         )
     bib = generate_clean_bibtex(audit)
     return Response(
@@ -291,10 +297,10 @@ def export_audit_pdf(audit_id: str) -> Response:
     audit = get_store().get_audit(audit_id)
     if not audit:
         raise HTTPException(status_code=404, detail="Audit not found.")
-    if not audit.get("is_unlocked"):
+    if not _has_export_access(audit):
         raise HTTPException(
             status_code=402,
-            detail="Unlock full manuscript audit (€7 Single Paper Pass or Pro) to download the Integrity Certificate PDF.",
+            detail="Unlock exports (€7 Single Paper Pass or Pro) to download the Integrity Certificate PDF.",
         )
     pdf_bytes = generate_pdf_certificate(audit)
     return Response(

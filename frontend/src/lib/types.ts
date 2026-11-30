@@ -61,6 +61,7 @@ export interface AuditReportData {
   file_format: string;
   free_limit: number;
   is_unlocked: boolean;
+  exports_unlocked?: boolean;
   unlock_source: string;
   verification_hash: string;
   elapsed_ms: number;
@@ -130,5 +131,7 @@ export interface RecentAuditSummary {
   locked_citations: number;
   integrity_score: number;
   is_unlocked: boolean;
+  exports_unlocked?: boolean;
+  unlock_source?: string;
   created_at?: number;
 }

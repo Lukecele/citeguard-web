@@ -43,6 +43,65 @@ _PROSE_AUTHOR_YEAR_RE = re.compile(
 )
 _REF_ENTRY_YEAR_RE = re.compile(r"(?:^|[\s\.;,(])((?:19|20)\d{2})[a-z]?(?:[\s\.;,):]|$)")
 
+_JOURNAL_ABBREV_MAP: dict[str, str] = {
+    "nejm": "N Engl J Med",
+    "n engl j med": "N Engl J Med",
+    "new engl j med": "N Engl J Med",
+    "nat med": "Nat Med",
+    "nature medicine": "Nat Med",
+    "nat rev cancer": "Nat Rev Cancer",
+    "nat rev clin oncol": "Nat Rev Clin Oncol",
+    "nat genet": "Nat Genet",
+    "nat commun": "Nat Commun",
+    "nat biotechnol": "Nat Biotechnol",
+    "nat cell biol": "Nat Cell Biol",
+    "sci adv": "Sci Adv",
+    "sci transl med": "Sci Transl Med",
+    "cancer res": "Cancer Res",
+    "clin cancer res": "Clin Cancer Res",
+    "cancer discov": "Cancer Discov",
+    "cancer cell": "Cancer Cell",
+    "j clin oncol": "J Clin Oncol",
+    "jco": "J Clin Oncol",
+    "ann oncol": "Ann Oncol",
+    "lancet oncol": "Lancet Oncol",
+    "eur j cancer": "Eur J Cancer",
+    "jama oncol": "JAMA Oncol",
+    "pnas": "Proc Natl Acad Sci U S A",
+    "cell": "Cell",
+    "nature": "Nature",
+    "science": "Science",
+    "lancet": "Lancet",
+    "jama": "JAMA",
+    "bmj": "BMJ",
+    "blood": "Blood",
+    "gut": "Gut",
+    "gastroenterology": "Gastroenterology",
+    "hepatology": "Hepatology",
+    "ann thorac cardiovasc surg": "Ann Thorac Cardiovasc Surg",
+    "j thorac oncol": "J Thorac Oncol",
+    "thorax": "Thorax",
+    "chest": "Chest",
+}
+
+_SLIDE_PREFIX_LINE_RE = re.compile(
+    r"(?im)^\s*(?:rif\.?|refs?\.?|references?|fonte|sources?)\s*:\s*(.+)$"
+)
+_SLIDE_SHORTHAND_RE = re.compile(
+    r"\b([A-Z][A-Za-z\u00C0-\u024F'\-]+)"
+    r"((?:\s*,\s*[A-Z][A-Za-z\u00C0-\u024F'\-]+){0,4})"
+    r"\s+et\s+al\.?\s*,\s*"
+    r"([A-Z][A-Za-z0-9.&'\-\s]{1,42}?)\s+"
+    r"((?:19|20)\d{2})[a-z]?"
+    r"(?:\s*\(([^)]{2,80})\))?"
+)
+
+
+def _normalize_journal_name(raw_journal: str) -> str:
+    """Normalize common biomedical/scientific journal acronyms to MEDLINE form."""
+    cleaned = " ".join(raw_journal.replace(".", " ").split()).strip()
+    return _JOURNAL_ABBREV_MAP.get(cleaned.lower(), " ".join(raw_journal.split()).strip())
+
 
 def _decode_text_bytes(raw_bytes: bytes) -> str:
     """Decode UTF-8 (stripping BOM) or Latin-1 fallback and normalize line endings."""
@@ -471,6 +530,48 @@ def extract_citations_smart(text: str) -> list[dict[str, Any]]:
                 "claimed_author": author,
                 "claimed_year": year,
                 "raw_context": scan_text[max(0, m.start() - 90) : m.end() + 40].replace("\n", " ").strip(),
+            }
+        )
+
+    # 7. Slide / conference shorthand references (e.g. 'Rif.: Wu et al., NEJM 2020; Sharma et al., Cell 2010')
+    ref_section_start = ref_heading.start() if ref_heading else len(scan_text)
+    for m in _SLIDE_SHORTHAND_RE.finditer(scan_text):
+        if m.start() >= ref_section_start:
+            continue
+        snippet = m.group(0)
+        if DOI_REGEX.search(snippet) or PMID_REGEX.search(snippet) or ARXIV_REGEX.search(snippet):
+            continue
+        first_author = m.group(1).strip()
+        coauthors_raw = m.group(2) or ""
+        coauthors = [c.strip() for c in coauthors_raw.split(",") if c.strip()]
+        journal_raw = m.group(3).strip(" ,.;:")
+        journal_words = journal_raw.split()
+        if not journal_words or len(journal_words) > 6:
+            continue
+        year = int(m.group(4))
+        if not (1950 <= year <= 2030):
+            continue
+        hint = (m.group(5) or "").strip()
+        journal_ta = _normalize_journal_name(journal_raw)
+        ctx = scan_text[max(0, m.start() - 100) : min(len(scan_text), m.end() + 80)].replace("\n", " ").strip()
+        ident = f"SLIDE_REF:{first_author}|{journal_ta}|{year}"
+        label_extra = f" ({hint})" if hint else ""
+        _add(
+            {
+                "source_label": f"{first_author} et al., {journal_raw} {year}{label_extra}",
+                "identifier": ident,
+                "claimed_title": None,
+                "claimed_author": first_author,
+                "claimed_year": year,
+                "raw_context": ctx,
+                "slide_meta": {
+                    "author": first_author,
+                    "coauthors": coauthors,
+                    "journal": journal_ta,
+                    "raw_journal": journal_raw,
+                    "year": year,
+                    "hint": hint,
+                },
             }
         )
 

@@ -418,4 +418,79 @@ def test_pdf_links_docx_footnotes_latex_bibitem_and_overleaf_zip():
     assert "scanned image" in str(exc.value).lower()
 
 
+def test_short_free_audit_gates_exports_until_unlocked(tmp_path):
+    """Under free_citation_limit, citations are audited free but Clean .bib / PDF stay gated until Pass/Pro."""
+    client = TestClient(app)
+    headers = {"X-CiteGuard-Account": "test_short_export_user"}
+
+    with patch("app.auditor.verify_citation", side_effect=_make_fake_verify):
+        resp = client.post("/api/audit", data={"text": "DOI: 10.1038/s41586-021-03819-2"}, headers=headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["audited_citations"] == 1
+    assert body["is_unlocked"] is True
+    assert body["exports_unlocked"] is False
+    audit_id = body["audit_id"]
+
+    # Blocked until paid/unlocked
+    assert client.get(f"/api/audit/{audit_id}/export/pdf").status_code == 402
+    assert client.get(f"/api/audit/{audit_id}/export/bibtex").status_code == 402
+
+    # Unlock via sandbox checkout even though locked_citations == 0
+    chk = client.post(
+        "/api/billing/checkout",
+        json={"plan": "single_pass", "audit_id": audit_id},
+        headers=headers,
+    )
+    assert chk.status_code == 200
+    conf = client.post("/api/billing/confirm-session", json={"session_id": chk.json()["session_id"]}, headers=headers)
+    assert conf.status_code == 200
+    assert conf.json()["audit"]["exports_unlocked"] is True
+    assert client.get(f"/api/audit/{audit_id}/export/pdf").status_code == 200
+    assert client.get(f"/api/audit/{audit_id}/export/bibtex").status_code == 200
+
+
+def test_slide_shorthand_extraction_and_two_letter_surname_match():
+    """Slide shorthand refs ('Wu et al., NEJM 2020') extract cleanly and heal false 2-letter surname mismatches."""
+    from app.extractor import extract_citations_smart
+    from app.auditor import verify_item_cached
+
+    slide_text = (
+        "Rif.: Wu et al., NEJM 2020; Herbst et al., Nat Med 2025 (MRD ctDNA); "
+        "Russo, Crisafulli, Bardelli et al., Science 2019."
+    )
+    items = extract_citations_smart(slide_text)
+    idents = {it["identifier"] for it in items}
+    assert "SLIDE_REF:Wu|N Engl J Med|2020" in idents
+    assert "SLIDE_REF:Herbst|Nat Med|2025" in idents
+    assert "SLIDE_REF:Russo|Science|2019" in idents
+
+    # Mock upstream lookup + verify_citation returning 2-letter false chimera for Wu YL
+    wu_item = next(it for it in items if it["identifier"].startswith("SLIDE_REF:Wu|"))
+    fake_chimera = {
+        "verified": False,
+        "verdict": "CHIMERA_MISMATCH",
+        "identifier_type": "pmid",
+        "registry": "PubMed",
+        "record": {
+            "doi": "10.1056/NEJMoa2027071",
+            "pmid": "32955177",
+            "title": "Osimertinib in Resected EGFR-Mutated Non-Small-Cell Lung Cancer",
+            "authors": ["Wu YL", "Tsuboi M", "He J"],
+            "year": 2020,
+            "is_retracted": False,
+        },
+        "checks": {"author_match": False},
+        "issues": ["CHIMERA AUTHOR MISMATCH: Claimed author 'Wu' not found among actual authors (Wu YL, Tsuboi M, He J)."],
+    }
+    with patch("app.auditor._pubmed_esearch", return_value=["32955177"]), patch(
+        "app.auditor.verify_citation", return_value=fake_chimera
+    ):
+        res = verify_item_cached(wu_item)
+    assert res["verdict"] == "VERIFIED"
+    assert res["verified"] is True
+    assert res["checks"]["author_match"] is True
+    assert res["issues"] == []
+
+
 

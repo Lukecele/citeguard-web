@@ -56,8 +56,11 @@ export default function AuditReport({
     setTimeout(() => setCopiedId(null), 1800);
   };
 
+  const canExport = Boolean(
+    audit.exports_unlocked ?? (audit.is_unlocked && audit.unlock_source !== "free_tier")
+  );
   const unlockLabelMap: Record<string, string> = {
-    free_tier: "Complete",
+    free_tier: `Free Check (${audit.audited_citations}/${audit.total_citations})`,
     single_pass: "Paper Pass Unlocked",
     stripe_checkout: "Paper Pass Unlocked",
     pro: "Pro Unlocked",
@@ -79,13 +82,17 @@ export default function AuditReport({
                 {audit.file_format}
               </span>
               <h2 className="text-xl font-bold text-slate-900">{audit.filename}</h2>
-              {audit.is_unlocked ? (
+              {canExport ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 border border-emerald-200">
                   {unlockLabel}
                 </span>
-              ) : (
+              ) : audit.locked_citations > 0 ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800 border border-amber-200">
                   Free Preview ({audit.audited_citations}/{audit.total_citations})
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700 border border-slate-200">
+                  Free Check ({audit.audited_citations}/{audit.total_citations})
                 </span>
               )}
             </div>
@@ -95,7 +102,7 @@ export default function AuditReport({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {audit.is_unlocked ? (
+            {canExport ? (
               <>
                 <a
                   href={getExportUrl(audit.audit_id, "bibtex")}
@@ -113,15 +120,30 @@ export default function AuditReport({
                 </a>
               </>
             ) : (
-              <button
-                type="button"
-                onClick={() => onUnlockCheckout("single_pass")}
-                disabled={checkoutLoading !== null}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-60"
-              >
-                <Lock className="h-3.5 w-3.5" />
-                Unlock Exports &amp; Full Audit (€7)
-              </button>
+              <>
+                {account && account.single_pass_credits > 0 && (
+                  <button
+                    type="button"
+                    onClick={onUnlockCredit}
+                    disabled={checkoutLoading !== null}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Use 1 Pass Credit
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onUnlockCheckout("single_pass")}
+                  disabled={checkoutLoading !== null}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-60"
+                >
+                  <Lock className="h-3.5 w-3.5" />
+                  {audit.locked_citations > 0
+                    ? "Unlock Exports & Full Audit (€7)"
+                    : "Unlock Clean .bib & PDF Certificate (€7)"}
+                </button>
+              </>
             )}
 
             <button
