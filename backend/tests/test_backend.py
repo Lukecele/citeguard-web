@@ -544,4 +544,44 @@ def test_external_journal_two_column_and_latex_newblock_extraction():
     assert vancouver_bib[0]["claimed_author"] == "Hata"
 
 
+def test_security_redactions_checkout_guards_and_zero_citation_document():
+    """Public audit payloads never leak owner account_id or access_key_hash; bogus audit_id checkout -> 404."""
+    client = TestClient(app)
+    headers = {"X-CiteGuard-Account": "sec_audit_owner_999"}
+
+    with patch("app.auditor.verify_citation", side_effect=_make_fake_verify):
+        resp = client.post("/api/audit", data={"text": "DOI: 10.1038/s41586-021-03819-2"}, headers=headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert "account_id" not in body
+    audit_id = body["audit_id"]
+
+    # Export JSON and GET audit must also strip account_id
+    jres = client.get(f"/api/audit/{audit_id}/export/json")
+    assert jres.status_code == 200 and "account_id" not in jres.json()
+
+    # Sandbox checkout + confirm must strip access_key_hash from returned account
+    chk = client.post("/api/billing/checkout", json={"plan": "single_pass", "audit_id": audit_id}, headers=headers)
+    assert chk.status_code == 200
+    conf = client.post("/api/billing/confirm-session", json={"session_id": chk.json()["session_id"]}, headers=headers)
+    assert conf.status_code == 200
+    assert "access_key_hash" not in conf.json()["account"]
+
+    # Nonexistent audit_id in checkout fails early with 404 before redirecting to Stripe
+    bad_chk = client.post(
+        "/api/billing/checkout",
+        json={"plan": "single_pass", "audit_id": "aud_does_not_exist_999"},
+        headers=headers,
+    )
+    assert bad_chk.status_code == 404
+
+    # Zero-citation plain manuscript returns clean 200 and numbered '7. References' heading parses
+    zero = client.post("/api/audit", data={"text": "Dear Editor, please find attached our cover letter."}, headers=headers)
+    assert zero.status_code == 200
+    assert zero.json()["total_citations"] == 0 and zero.json()["integrity_score"] == 100.0
+
+    numbered_ref = extract_citations_smart("7. References\n[1] Jumper J. AlphaFold. Nature. 2021. doi:10.1038/s41586-021-03819-2")
+    assert any(it["identifier"] == "10.1038/s41586-021-03819-2" for it in numbered_ref)
+
+
 

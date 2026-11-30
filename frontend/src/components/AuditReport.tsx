@@ -102,7 +102,7 @@ export default function AuditReport({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {canExport ? (
+            {audit.total_citations > 0 && (canExport ? (
               <>
                 <a
                   href={getExportUrl(audit.audit_id, "bibtex")}
@@ -144,7 +144,7 @@ export default function AuditReport({
                     : "Unlock Clean .bib & PDF Certificate (€7)"}
                 </button>
               </>
-            )}
+            ))}
 
             <button
               type="button"

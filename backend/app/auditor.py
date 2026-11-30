@@ -659,7 +659,8 @@ def unlock_existing_audit(
 
 
 def _public_audit_view(audit: dict[str, Any]) -> dict[str, Any]:
-    """Strip internal pending_items payload before returning JSON to the client."""
+    """Strip internal pending_items and owner account_id before returning JSON to the client."""
     view = dict(audit)
     view.pop("pending_items", None)
+    view.pop("account_id", None)
     return view

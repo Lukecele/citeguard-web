@@ -25,7 +25,7 @@ SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".tex", ".bib", ".md", ".txt", ".zip"}
 _ZIP_TEXT_EXTENSIONS = {".tex", ".bib", ".md", ".txt"}
 
 _REF_HEADING_RE = re.compile(
-    r"^\s*(?:#+\s*|\\section\*?\{|\\chapter\*?\{)?(?:references|bibliography|works\s+cited|literature\s+cited)\s*\}?\s*$",
+    r"^\s*(?:#+\s*|\\section\*?\{|\\chapter\*?\{)?(?:\d+\.?\s+)?(?:references(?:\s+and\s+notes)?|bibliography|works\s+cited|literature\s+cited)\s*\}?\s*$",
     re.IGNORECASE | re.MULTILINE,
 )
 _REF_STOP_HEADING_RE = re.compile(

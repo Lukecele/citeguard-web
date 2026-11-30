@@ -56,7 +56,7 @@ export interface LockedPreview {
 
 export interface AuditReportData {
   audit_id: string;
-  account_id: string;
+  account_id?: string;
   filename: string;
   file_format: string;
   free_limit: number;

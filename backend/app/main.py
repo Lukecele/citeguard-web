@@ -30,7 +30,7 @@ from .cache import get_cache
 from .config import get_settings
 from .exporter import generate_clean_bibtex, generate_pdf_certificate
 from .extractor import extract_text_from_uploads
-from .store import get_store
+from .store import get_store, sanitize_account
 
 _ACCOUNT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
 
@@ -108,8 +108,12 @@ def _resolve_account_id(
 
 
 def _enforce_rate_limit(request: Request) -> None:
-    client_ip = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip() or (
-        request.client.host if request.client else "unknown"
+    forwarded = (request.headers.get("x-forwarded-for") or "").strip()
+    client_ip = (
+        (request.headers.get("cf-connecting-ip") or "").strip()
+        or (request.headers.get("true-client-ip") or "").strip()
+        or (forwarded.split(",")[-1].strip() if forwarded else "")
+        or (request.client.host if request.client else "unknown")
     )
     allowed, _ = get_cache().check_rate_limit(
         f"api:{client_ip}",
@@ -137,9 +141,7 @@ def health() -> dict[str, Any]:
 
 
 def _sanitize_account(acct: dict[str, Any]) -> dict[str, Any]:
-    clean = dict(acct)
-    clean.pop("access_key_hash", None)
-    return clean
+    return sanitize_account(acct)
 
 
 @app.get("/api/account/me")
@@ -344,9 +346,11 @@ def search_literature(query: str, limit: int = 5, request: Request = None) -> di
 @app.post("/api/billing/checkout")
 def billing_checkout(
     req: CheckoutRequest,
+    request: Request,
     authorization: str | None = Header(default=None),
     x_citeguard_account: str | None = Header(default=None),
 ) -> dict[str, Any]:
+    _enforce_rate_limit(request)
     account_id = _resolve_account_id(authorization, x_citeguard_account)
     return create_checkout_session(
         plan=req.plan,
@@ -359,9 +363,11 @@ def billing_checkout(
 @app.post("/api/billing/confirm-session")
 def billing_confirm_session(
     req: ConfirmCheckoutRequest,
+    request: Request,
     authorization: str | None = Header(default=None),
     x_citeguard_account: str | None = Header(default=None),
 ) -> dict[str, Any]:
+    _enforce_rate_limit(request)
     account_id = _resolve_account_id(authorization, x_citeguard_account)
     return confirm_checkout_session(session_id=req.session_id, account_id=account_id)
 
@@ -389,9 +395,11 @@ def restore_account(
 
 @app.post("/api/billing/portal")
 def billing_portal(
+    request: Request,
     authorization: str | None = Header(default=None),
     x_citeguard_account: str | None = Header(default=None),
 ) -> dict[str, Any]:
+    _enforce_rate_limit(request)
     account_id = _resolve_account_id(authorization, x_citeguard_account)
     return create_portal_session(account_id=account_id)
 

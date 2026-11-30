@@ -10,7 +10,7 @@ from fastapi import HTTPException
 
 from .auditor import unlock_existing_audit
 from .config import Settings, get_settings
-from .store import AuditStore, get_store
+from .store import AuditStore, get_store, sanitize_account
 
 VALID_PLANS = {"single_pass", "pro_monthly"}
 
@@ -31,6 +31,8 @@ def create_checkout_session(
     cfg = settings or get_settings()
     s = store or get_store()
     s.get_or_create_account(account_id, email=email)
+    if audit_id and not s.get_audit(audit_id):
+        raise HTTPException(status_code=404, detail="Target audit not found.")
 
     if not cfg.has_stripe:
         if cfg.env != "development":
@@ -148,7 +150,7 @@ def confirm_checkout_session(
             raise HTTPException(status_code=403, detail="Session does not belong to current account.")
         if local_sess["status"] == "completed":
             audit = unlock_existing_audit(local_sess["audit_id"], unlock_source="stripe_checkout", store=s) if local_sess.get("audit_id") else None
-            return {"status": "completed", "plan": local_sess["plan"], "audit": audit, "account": s.get_or_create_account(account_id)}
+            return {"status": "completed", "plan": local_sess["plan"], "audit": audit, "account": sanitize_account(s.get_or_create_account(account_id))}
         unlocked = _apply_entitlement(
             account_id=account_id,
             plan=local_sess["plan"],
@@ -162,7 +164,7 @@ def confirm_checkout_session(
             plan=local_sess["plan"],
             status="completed",
         )
-        return {"status": "completed", "plan": local_sess["plan"], "audit": unlocked, "account": s.get_or_create_account(account_id)}
+        return {"status": "completed", "plan": local_sess["plan"], "audit": unlocked, "account": sanitize_account(s.get_or_create_account(account_id))}
 
     if not cfg.has_stripe:
         raise HTTPException(status_code=503, detail="Stripe billing is not configured.")
@@ -196,7 +198,7 @@ def confirm_checkout_session(
     elif audit_id:
         unlocked = unlock_existing_audit(audit_id, unlock_source="stripe_checkout", store=s)
 
-    return {"status": "completed", "plan": plan, "audit": unlocked, "account": s.get_or_create_account(meta_account)}
+    return {"status": "completed", "plan": plan, "audit": unlocked, "account": sanitize_account(s.get_or_create_account(meta_account))}
 
 
 def handle_stripe_webhook(

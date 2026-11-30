@@ -420,6 +420,13 @@ class AuditStore:
 _store_singleton: AuditStore | None = None
 
 
+def sanitize_account(acct: dict[str, Any]) -> dict[str, Any]:
+    """Strip internal secret hash fields before serializing an account to clients."""
+    clean = dict(acct)
+    clean.pop("access_key_hash", None)
+    return clean
+
+
 def get_store() -> AuditStore:
     global _store_singleton
     if _store_singleton is None:
