@@ -1,0 +1,311 @@
+from __future__ import annotations
+
+import hashlib
+import hmac
+import io
+import json
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+import docx
+import pymupdf
+from fastapi.testclient import TestClient
+
+# Configure isolated temporary SQLite DB before importing app singletons
+_TMP_DIR = tempfile.mkdtemp(prefix="citeguard_test_")
+os.environ["CITEGUARD_LOCAL_DB_PATH"] = str(Path(_TMP_DIR) / "test.db")
+os.environ["CITEGUARD_ENV"] = "development"
+os.environ["CITEGUARD_FREE_CITATION_LIMIT"] = "3"
+os.environ["CITEGUARD_STORAGE_BACKEND"] = "sqlite"
+os.environ["UPSTASH_REDIS_REST_URL"] = ""
+os.environ["UPSTASH_REDIS_REST_TOKEN"] = ""
+os.environ["STRIPE_SECRET_KEY"] = ""
+os.environ["STRIPE_WEBHOOK_SECRET"] = ""
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.cache import CacheService
+from app.config import Settings
+from app.extractor import extract_citations_smart, extract_text_from_upload
+from app.main import app
+
+
+MOCK_ALPHA = {
+    "verified": True,
+    "verdict": "VERIFIED",
+    "identifier_type": "doi",
+    "registry": "Crossref",
+    "record": {
+        "registry": "Crossref",
+        "doi": "10.1038/s41586-021-03819-2",
+        "title": "Highly accurate protein structure prediction with AlphaFold",
+        "authors": ["Jumper, John"],
+        "year": 2021,
+        "journal": "Nature",
+        "url": "https://doi.org/10.1038/s41586-021-03819-2",
+        "is_retracted": False,
+    },
+    "checks": {"title_similarity": 1.0, "author_match": True, "year_delta": 0},
+    "issues": [],
+    "bibtex": "@article{jumper2021highly,\n  author = {Jumper, John},\n  title = {Highly accurate protein structure prediction with AlphaFold},\n  year = {2021},\n  doi = {10.1038/s41586-021-03819-2}\n}",
+    "apa": "Jumper, John (2021). Highly accurate protein structure prediction with AlphaFold.",
+}
+
+
+def _make_fake_verify(ident: str, claimed_title=None, claimed_author=None, claimed_year=None):
+    if "9999" in ident:
+        return {
+            "verified": False,
+            "verdict": "FABRICATED_OR_UNRESOLVED",
+            "identifier_type": "doi",
+            "query": ident,
+            "issues": ["Not found in any registry."],
+        }
+    if claimed_author and "einstein" in claimed_author.lower():
+        return {
+            **MOCK_ALPHA,
+            "verified": False,
+            "verdict": "CHIMERA_MISMATCH",
+            "issues": ["CHIMERA AUTHOR MISMATCH"],
+        }
+    return dict(MOCK_ALPHA)
+
+
+def test_pdf_and_docx_extraction():
+    # Create in-memory PDF with wrapped DOI across line break
+    pdf = pymupdf.open()
+    page = pdf.new_page()
+    page.insert_text(
+        (72, 72),
+        "As shown by Jumper et al. (2021) https://doi.org/10.1038/\ns41586-021-03819-2.",
+    )
+    pdf_bytes = pdf.tobytes()
+    pdf_text, fmt = extract_text_from_upload("manuscript.pdf", pdf_bytes)
+    assert fmt == "pdf"
+    assert "10.1038/s41586-021-03819-2" in pdf_text
+    cites = extract_citations_smart(pdf_text)
+    assert len(cites) == 1
+    assert cites[0]["identifier"] == "10.1038/s41586-021-03819-2"
+    assert cites[0]["claimed_author"] == "Jumper"
+    assert cites[0]["claimed_year"] == 2021
+
+    # Create in-memory DOCX with table citation
+    doc = docx.Document()
+    doc.add_paragraph("References\n1. Fake Author. Quantum Oncology Mirage. Nature. 2025;1:1-9.")
+    bio = io.BytesIO()
+    doc.save(bio)
+    docx_text, dfmt = extract_text_from_upload("paper.docx", bio.getvalue())
+    assert dfmt == "docx"
+    dcites = extract_citations_smart(docx_text)
+    assert len(dcites) == 1
+    assert dcites[0]["claimed_year"] == 2025
+
+
+def test_extract_bibtex_nested_braces_and_prose_chimera():
+    sample = """
+    As reported by Einstein et al. (2025) doi:10.1038/s41586-021-03819-2.
+
+    @article{nested_key,
+      author = {Jumper, John and Evans, Richard},
+      title = {Protein structure with {AlphaFold2} and {NMR} restraints},
+      year = {2021},
+      doi = {10.1000/nested.test.2021}
+    }
+    """
+    items = extract_citations_smart(sample)
+    by_id = {i["identifier"]: i for i in items}
+    assert "10.1000/nested.test.2021" in by_id
+    assert "AlphaFold2" in (by_id["10.1000/nested.test.2021"]["claimed_title"] or "")
+    assert by_id["10.1038/s41586-021-03819-2"]["claimed_author"] == "Einstein"
+    assert by_id["10.1038/s41586-021-03819-2"]["claimed_year"] == 2025
+
+
+def test_upstash_and_memory_rate_limiter():
+    cache = CacheService(Settings(
+        env="development",
+        app_url="http://localhost:3000",
+        api_url="http://127.0.0.1:8000",
+        cors_origins=["http://localhost:3000"],
+        max_upload_mb=15,
+        free_citation_limit=15,
+        rate_limit_per_min=30,
+        storage_backend="sqlite",
+        local_db_path=str(Path(_TMP_DIR) / "rl.db"),
+        upstash_redis_rest_url="",
+        upstash_redis_rest_token="",
+        stripe_secret_key="",
+        stripe_webhook_secret="",
+        stripe_price_single_pass="",
+        stripe_price_pro_monthly="",
+        stripe_single_pass_eur_cents=700,
+        stripe_pro_monthly_eur_cents=1500,
+        supabase_url="",
+        supabase_jwt_secret="",
+    ))
+    assert cache.backend_name == "memory_ttl"
+    cache.set_json("test:k", {"ok": True}, ttl_seconds=60)
+    assert cache.get_json("test:k") == {"ok": True}
+    ok1, rem1 = cache.check_rate_limit("ip1", limit=2, window_seconds=60)
+    ok2, rem2 = cache.check_rate_limit("ip1", limit=2, window_seconds=60)
+    ok3, rem3 = cache.check_rate_limit("ip1", limit=2, window_seconds=60)
+    assert (ok1, ok2, ok3) == (True, True, False)
+    assert rem1 == 1 and rem2 == 0 and rem3 == 0
+
+
+@patch("app.auditor.verify_citation", side_effect=_make_fake_verify)
+def test_freemium_gate_unlock_export_pdf_and_bibtex(mock_ver):
+    client = TestClient(app)
+    headers = {"X-CiteGuard-Account": "test_user_alpha1"}
+
+    # 5 citations with free limit = 3 -> 3 audited, 2 locked
+    sample_text = "\n".join([
+        "1. DOI: 10.1038/s41586-021-03819-1",
+        "2. DOI: 10.1038/s41586-021-03819-2",
+        "3. DOI: 10.9999/fake.citation.003",
+        "4. DOI: 10.1038/s41586-021-03819-4",
+        "5. Einstein et al. (2025) DOI: 10.1038/s41586-021-03819-5",
+    ])
+    resp = client.post("/api/audit", data={"text": sample_text}, headers=headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["total_citations"] == 5
+    assert body["audited_citations"] == 3
+    assert body["locked_citations"] == 2
+    assert body["is_unlocked"] is False
+    audit_id = body["audit_id"]
+
+    # Export gated while locked
+    assert client.get(f"/api/audit/{audit_id}/export/pdf").status_code == 402
+    assert client.get(f"/api/audit/{audit_id}/export/bibtex").status_code == 402
+
+    # Sandbox checkout single pass + confirm unlocks remaining 2 citations
+    chk = client.post(
+        "/api/billing/checkout",
+        json={"plan": "single_pass", "audit_id": audit_id},
+        headers=headers,
+    )
+    assert chk.status_code == 200
+    sess_id = chk.json()["session_id"]
+
+    conf = client.post("/api/billing/confirm-session", json={"session_id": sess_id}, headers=headers)
+    assert conf.status_code == 200
+    unlocked = conf.json()["audit"]
+    assert unlocked["is_unlocked"] is True
+    assert unlocked["audited_citations"] == 5
+    assert unlocked["locked_citations"] == 0
+    assert unlocked["chimera_count"] == 1
+    assert unlocked["fabricated_count"] == 1
+
+    # Exports work cleanly once unlocked
+    bib_res = client.get(f"/api/audit/{audit_id}/export/bibtex")
+    assert bib_res.status_code == 200
+    assert "@article{" in bib_res.text
+
+    pdf_res = client.get(f"/api/audit/{audit_id}/export/pdf")
+    assert pdf_res.status_code == 200
+    assert pdf_res.content.startswith(b"%PDF-")
+
+
+def test_stripe_webhook_hmac_verification():
+    from app.billing import handle_stripe_webhook
+    from app.main import settings as app_settings
+
+    # Sign synthetic Stripe webhook payload cleanly with HMAC-SHA256
+    secret = "whsec_test_secret_123"
+    test_settings = Settings(
+        **{**app_settings.__dict__, "stripe_webhook_secret": secret, "stripe_secret_key": "sk_test_123"}
+    )
+    event_payload = json.dumps({
+        "id": "evt_test_pro_001",
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "id": "cs_test_123",
+                "mode": "subscription",
+                "customer": "cus_test_1",
+                "subscription": "sub_test_1",
+                "metadata": {"account_id": "stripe_user_001", "plan": "pro_monthly", "audit_id": ""},
+            }
+        },
+    }).encode("utf-8")
+    ts = int(time.time())
+    signed = f"{ts}.{event_payload.decode('utf-8')}".encode("utf-8")
+    sig = hmac.new(secret.encode("utf-8"), signed, hashlib.sha256).hexdigest()
+    header = f"t={ts},v1={sig}"
+
+    res = handle_stripe_webhook(event_payload, header, settings=test_settings)
+    assert res["received"] is True
+    assert res["duplicate"] is False
+
+    # Idempotent replay does not duplicate
+    replay = handle_stripe_webhook(event_payload, header, settings=test_settings)
+    assert replay["duplicate"] is True
+
+    # Invalid signature must be rejected cleanly with HTTP 400
+    import pytest
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as exc:
+        handle_stripe_webhook(event_payload, "t=123,v1=deadbeef", settings=test_settings)
+    assert exc.value.status_code == 400
+
+
+def test_upstash_rest_client_pipeline_and_store():
+    from app.cache import UpstashRestClient
+
+    calls: list[tuple[str, object]] = []
+
+    class DummyResp:
+        def __init__(self, data):
+            self._data = data
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._data
+
+    def fake_post(url, headers=None, json=None):
+        calls.append((url, json))
+        if url.endswith("/pipeline"):
+            return DummyResp([{"result": 1}, {"result": 1}])
+        if json and json[0] == "SET":
+            return DummyResp({"result": "OK"})
+        if json and json[0] == "GET":
+            return DummyResp({"result": '{"hello": "upstash"}'})
+        return DummyResp({"result": None})
+
+    cache = CacheService(Settings(
+        env="development",
+        app_url="http://localhost:3000",
+        api_url="http://127.0.0.1:8000",
+        cors_origins=["http://localhost:3000"],
+        max_upload_mb=15,
+        free_citation_limit=15,
+        rate_limit_per_min=30,
+        storage_backend="upstash",
+        local_db_path=str(Path(_TMP_DIR) / "unused.db"),
+        upstash_redis_rest_url="https://fake.upstash.io",
+        upstash_redis_rest_token="token_abc",
+        stripe_secret_key="",
+        stripe_webhook_secret="",
+        stripe_price_single_pass="",
+        stripe_price_pro_monthly="",
+        stripe_single_pass_eur_cents=700,
+        stripe_pro_monthly_eur_cents=1500,
+        supabase_url="",
+        supabase_jwt_secret="",
+    ))
+    assert cache.backend_name == "upstash_redis"
+    assert isinstance(cache.upstash, UpstashRestClient)
+    with patch.object(cache.upstash._client, "post", side_effect=fake_post):
+        cache.set_json("cg:test", {"hello": "upstash"}, ttl_seconds=60)
+        assert cache.get_json("cg:test") == {"hello": "upstash"}
+        allowed, rem = cache.check_rate_limit("ip_u", limit=5, window_seconds=60)
+        assert allowed is True and rem == 4
+    assert len(calls) == 3
+

@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: citeguard-web-api
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: CITEGUARD_ENV
+        value: production
+      - key: CITEGUARD_APP_URL
+        value: https://lucacelebrano.me/citeguard
+      - key: CITEGUARD_CORS_ORIGINS
+        value: https://lucacelebrano.me,https://citeguard.pages.dev,http://localhost:3000
+      - key: CITEGUARD_STORAGE_BACKEND
+        value: upstash
+      - key: CITEGUARD_FREE_CITATION_LIMIT
+        value: "15"
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false
+      - key: STRIPE_PRICE_SINGLE_PASS
+        value: price_1UhQsPGlP7HD54hj4jrkUbX2
+      - key: STRIPE_PRICE_PRO_MONTHLY
+        value: price_1UhQsQGlP7HD54hjDQd9s9H2
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false

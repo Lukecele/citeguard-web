@@ -1,0 +1,324 @@
+"""CiteGuard Web FastAPI entrypoint."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import re
+import time
+import uuid
+from typing import Any
+
+from citeguard_mcp import __version__ as MCP_VERSION
+from citeguard_mcp.verifier import search_verified_literature, verify_citation
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+from . import __version__
+from .auditor import DEMO_MANUSCRIPT_TEXT, _public_audit_view, run_document_audit, unlock_existing_audit
+from .billing import confirm_checkout_session, create_checkout_session, handle_stripe_webhook
+from .cache import get_cache
+from .config import get_settings
+from .exporter import generate_clean_bibtex, generate_pdf_certificate
+from .extractor import extract_text_from_upload
+from .store import get_store
+
+_ACCOUNT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
+
+settings = get_settings()
+app = FastAPI(
+    title="CiteGuard Web API",
+    description="Forensic citation integrity auditing for PDF, DOCX, LaTeX, BibTeX & LLM drafts.",
+    version=__version__,
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+class SingleVerifyRequest(BaseModel):
+    identifier_or_query: str = Field(..., min_length=2, max_length=500)
+    claimed_title: str | None = Field(default=None, max_length=500)
+    claimed_author: str | None = Field(default=None, max_length=200)
+    claimed_year: int | None = None
+
+
+class CheckoutRequest(BaseModel):
+    plan: str
+    audit_id: str | None = None
+    email: str | None = None
+
+
+class ConfirmCheckoutRequest(BaseModel):
+    session_id: str
+
+
+def _verify_supabase_hs256_jwt(token: str, secret: str) -> str | None:
+    """Verify Supabase HS256 JWT without third-party dependencies and return user sub."""
+    try:
+        parts = token.split(".")
+        if len(parts) != 3:
+            return None
+        header_b64, payload_b64, sig_b64 = parts
+        signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
+        expected = hmac.new(secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
+        sig = base64.urlsafe_b64decode(sig_b64 + "=" * (-len(sig_b64) % 4))
+        if not hmac.compare_digest(expected, sig):
+            return None
+        payload = json.loads(base64.urlsafe_b64decode(payload_b64 + "=" * (-len(payload_b64) % 4)))
+        if payload.get("exp") and time.time() > float(payload["exp"]):
+            return None
+        sub = str(payload.get("sub") or "")
+        return sub if _ACCOUNT_ID_RE.match(sub) else None
+    except Exception:
+        return None
+
+
+def _resolve_account_id(
+    authorization: str | None,
+    x_citeguard_account: str | None,
+) -> str:
+    if authorization and authorization.lower().startswith("bearer ") and settings.supabase_jwt_secret:
+        token = authorization.split(" ", 1)[1].strip()
+        sub = _verify_supabase_hs256_jwt(token, settings.supabase_jwt_secret)
+        if sub:
+            return sub
+    if x_citeguard_account and _ACCOUNT_ID_RE.match(x_citeguard_account.strip()):
+        return x_citeguard_account.strip()
+    return f"guest_{uuid.uuid4().hex[:14]}"
+
+
+def _enforce_rate_limit(request: Request) -> None:
+    client_ip = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip() or (
+        request.client.host if request.client else "unknown"
+    )
+    allowed, _ = get_cache().check_rate_limit(
+        f"api:{client_ip}",
+        limit=settings.rate_limit_per_min,
+        window_seconds=60,
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Rate limit exceeded. Please wait a minute before running another audit.",
+        )
+
+
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "version": __version__,
+        "citeguard_mcp_version": MCP_VERSION,
+        "cache_backend": get_cache().backend_name,
+        "storage_backend": get_store().backend,
+        "stripe_mode": "live_or_test" if settings.has_stripe else "local_sandbox",
+        "free_citation_limit": settings.free_citation_limit,
+    }
+
+
+@app.get("/api/account/me")
+def get_account_profile(
+    authorization: str | None = Header(default=None),
+    x_citeguard_account: str | None = Header(default=None),
+) -> dict[str, Any]:
+    account_id = _resolve_account_id(authorization, x_citeguard_account)
+    store = get_store()
+    acct = store.get_or_create_account(account_id)
+    audits = store.list_audits_for_account(account_id, limit=12)
+    return {"account": acct, "recent_audits": audits}
+
+
+@app.post("/api/audit")
+async def create_audit(
+    request: Request,
+    file: UploadFile | None = File(default=None),
+    text: str | None = Form(default=None),
+    authorization: str | None = Header(default=None),
+    x_citeguard_account: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _enforce_rate_limit(request)
+    account_id = _resolve_account_id(authorization, x_citeguard_account)
+
+    if file is not None and file.filename:
+        raw = await file.read()
+        max_bytes = settings.max_upload_mb * 1024 * 1024
+        if len(raw) > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"File exceeds {settings.max_upload_mb} MB limit.",
+            )
+        if not raw:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+        try:
+            extracted_text, fmt = extract_text_from_upload(file.filename, raw)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        filename = file.filename
+    elif text and text.strip():
+        extracted_text = text.strip()
+        filename = "pasted-manuscript.txt"
+        fmt = "text"
+    else:
+        raise HTTPException(status_code=400, detail="Upload a PDF/DOCX/LaTeX/BibTeX file or paste manuscript text.")
+
+    return run_document_audit(
+        text=extracted_text,
+        filename=filename,
+        file_format=fmt,
+        account_id=account_id,
+    )
+
+
+@app.post("/api/audit/demo")
+def create_demo_audit(
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_citeguard_account: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _enforce_rate_limit(request)
+    account_id = _resolve_account_id(authorization, x_citeguard_account)
+    return run_document_audit(
+        text=DEMO_MANUSCRIPT_TEXT,
+        filename="CiteGuard_Forensic_Demo.md",
+        file_format="md",
+        account_id=account_id,
+    )
+
+
+@app.get("/api/audit/{audit_id}")
+def get_audit(audit_id: str) -> dict[str, Any]:
+    audit = get_store().get_audit(audit_id)
+    if not audit:
+        raise HTTPException(status_code=404, detail="Audit report not found.")
+    return _public_audit_view(audit)
+
+
+@app.post("/api/audit/{audit_id}/unlock-with-credit")
+def unlock_with_credit(
+    audit_id: str,
+    authorization: str | None = Header(default=None),
+    x_citeguard_account: str | None = Header(default=None),
+) -> dict[str, Any]:
+    account_id = _resolve_account_id(authorization, x_citeguard_account)
+    store = get_store()
+    acct = store.get_or_create_account(account_id)
+    audit = store.get_audit(audit_id)
+    if not audit:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    if audit.get("is_unlocked"):
+        return _public_audit_view(audit)
+    if acct.get("tier") == "pro":
+        return unlock_existing_audit(audit_id, unlock_source="pro", store=store) or {}
+    if int(acct.get("single_pass_credits", 0)) < 1:
+        raise HTTPException(status_code=402, detail="No Single Paper Pass credits available.")
+    store.update_account(account_id, consume_credit=True)
+    return unlock_existing_audit(audit_id, unlock_source="single_pass", store=store) or {}
+
+
+@app.get("/api/audit/{audit_id}/export/bibtex")
+def export_audit_bibtex(audit_id: str) -> Response:
+    audit = get_store().get_audit(audit_id)
+    if not audit:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    if not audit.get("is_unlocked"):
+        raise HTTPException(
+            status_code=402,
+            detail="Unlock full manuscript audit (€7 Single Paper Pass or Pro) to export complete verified .bib.",
+        )
+    bib = generate_clean_bibtex(audit)
+    return Response(
+        content=bib,
+        media_type="application/x-bibtex; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{audit_id}_verified.bib"'},
+    )
+
+
+@app.get("/api/audit/{audit_id}/export/pdf")
+def export_audit_pdf(audit_id: str) -> Response:
+    audit = get_store().get_audit(audit_id)
+    if not audit:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    if not audit.get("is_unlocked"):
+        raise HTTPException(
+            status_code=402,
+            detail="Unlock full manuscript audit (€7 Single Paper Pass or Pro) to download the Integrity Certificate PDF.",
+        )
+    pdf_bytes = generate_pdf_certificate(audit)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{audit_id}_certificate.pdf"'},
+    )
+
+
+@app.get("/api/audit/{audit_id}/export/json")
+def export_audit_json(audit_id: str) -> dict[str, Any]:
+    audit = get_store().get_audit(audit_id)
+    if not audit:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    return _public_audit_view(audit)
+
+
+@app.post("/api/verify/single")
+def verify_single_citation(
+    req: SingleVerifyRequest,
+    request: Request,
+) -> dict[str, Any]:
+    _enforce_rate_limit(request)
+    return verify_citation(
+        req.identifier_or_query,
+        claimed_title=req.claimed_title,
+        claimed_author=req.claimed_author,
+        claimed_year=req.claimed_year,
+    )
+
+
+@app.get("/api/search")
+def search_literature(query: str, limit: int = 5, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
+    if request is not None:
+        _enforce_rate_limit(request)
+    if not query or len(query.strip()) < 3:
+        raise HTTPException(status_code=400, detail="Query must contain at least 3 characters.")
+    return search_verified_literature(query.strip(), limit=min(max(limit, 1), 15))
+
+
+@app.post("/api/billing/checkout")
+def billing_checkout(
+    req: CheckoutRequest,
+    authorization: str | None = Header(default=None),
+    x_citeguard_account: str | None = Header(default=None),
+) -> dict[str, Any]:
+    account_id = _resolve_account_id(authorization, x_citeguard_account)
+    return create_checkout_session(
+        plan=req.plan,
+        account_id=account_id,
+        audit_id=req.audit_id,
+        email=req.email,
+    )
+
+
+@app.post("/api/billing/confirm-session")
+def billing_confirm_session(
+    req: ConfirmCheckoutRequest,
+    authorization: str | None = Header(default=None),
+    x_citeguard_account: str | None = Header(default=None),
+) -> dict[str, Any]:
+    account_id = _resolve_account_id(authorization, x_citeguard_account)
+    return confirm_checkout_session(session_id=req.session_id, account_id=account_id)
+
+
+@app.post("/api/billing/webhook")
+async def stripe_webhook(
+    request: Request,
+    stripe_signature: str | None = Header(default=None, alias="Stripe-Signature"),
+) -> dict[str, Any]:
+    payload = await request.body()
+    return handle_stripe_webhook(payload, stripe_signature)

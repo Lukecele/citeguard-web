@@ -1,0 +1,173 @@
+"use client";
+
+import { CheckCircle2, CreditCard, ShieldCheck, Sparkles } from "lucide-react";
+
+interface PricingSectionProps {
+  currentTier: "free" | "pro";
+  checkoutLoading: string | null;
+  onSelectPlan: (plan: "single_pass" | "pro_monthly") => Promise<void>;
+}
+
+export default function PricingSection({
+  currentTier,
+  checkoutLoading,
+  onSelectPlan,
+}: PricingSectionProps) {
+  return (
+    <section id="pricing" className="py-12">
+      <div className="mb-8 text-center">
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-700">
+          <CreditCard className="h-3.5 w-3.5 text-emerald-600" />
+          Simple Transparent Pricing · Stripe Checkout (Cards, SEPA, Apple Pay, Google Pay)
+        </span>
+        <h2 className="mt-3 text-3xl font-extrabold tracking-tight text-slate-900">
+          Start free, pay only when submitting a full paper
+        </h2>
+        <p className="mx-auto mt-2 max-w-xl text-sm text-slate-600">
+          CLI &amp; MCP Server (<code className="rounded bg-slate-200 px-1.5 py-0.5 text-xs">citeguard-mcp</code>) stay 100% open source. CiteGuard Web adds drag-and-drop PDF/DOCX parsing, cached verification, and signed PDF Integrity Certificates.
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
+        {/* Free Tier */}
+        <div className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+          <div>
+            <div className="text-sm font-bold uppercase tracking-wider text-slate-500">Free Preview</div>
+            <div className="mt-2 flex items-baseline gap-1">
+              <span className="text-4xl font-extrabold text-slate-900">€0</span>
+            </div>
+            <p className="mt-2 text-xs text-slate-600">
+              Instant citation check for abstracts, LLM drafts, and short bibliographies.
+            </p>
+            <ul className="mt-5 space-y-2.5 text-sm text-slate-700">
+              <li className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                Up to 15 citations audited per upload
+              </li>
+              <li className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                Chimera &amp; Retraction detection
+              </li>
+              <li className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                PDF, DOCX, LaTeX, BibTeX &amp; Markdown
+              </li>
+              <li className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                Copy individual verified BibTeX cards
+              </li>
+            </ul>
+          </div>
+          <a
+            href="#workbench"
+            className="mt-6 block rounded-xl border border-slate-200 py-2.5 text-center text-sm font-semibold text-slate-800 hover:bg-slate-50"
+          >
+            Audit a Draft Free
+          </a>
+        </div>
+
+        {/* Single Paper Pass */}
+        <div className="flex flex-col justify-between rounded-2xl border-2 border-emerald-500 bg-white p-6 shadow-md">
+          <div>
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-bold uppercase tracking-wider text-emerald-700">
+                Single Paper Pass
+              </span>
+              <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
+                Most Popular
+              </span>
+            </div>
+            <div className="mt-2 flex items-baseline gap-1">
+              <span className="text-4xl font-extrabold text-slate-900">€7</span>
+              <span className="text-xs font-medium text-slate-500">/ paper one-time</span>
+            </div>
+            <p className="mt-2 text-xs text-slate-600">
+              Built for thesis deadlines and journal submissions — no recurring subscription needed.
+            </p>
+            <ul className="mt-5 space-y-2.5 text-sm text-slate-700">
+              <li className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                Unlimited citations unlocked for 1 full paper
+              </li>
+              <li className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                Download clean normalized <code className="font-mono text-xs">.bib</code> file
+              </li>
+              <li className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                Vector PDF Citation Integrity Certificate
+              </li>
+              <li className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                Full prose &amp; reference list chimera diff
+              </li>
+            </ul>
+          </div>
+          <button
+            type="button"
+            onClick={() => onSelectPlan("single_pass")}
+            disabled={checkoutLoading !== null}
+            className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
+          >
+            <ShieldCheck className="h-4 w-4" />
+            {checkoutLoading === "single_pass" ? "Redirecting..." : "Buy Single Paper Pass (€7)"}
+          </button>
+        </div>
+
+        {/* Pro Researcher */}
+        <div className="flex flex-col justify-between rounded-2xl border border-slate-900 bg-slate-900 p-6 text-white shadow-md">
+          <div>
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-bold uppercase tracking-wider text-amber-300">
+                Pro Researcher
+              </span>
+              {currentTier === "pro" && (
+                <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300">
+                  Active Plan
+                </span>
+              )}
+            </div>
+            <div className="mt-2 flex items-baseline gap-1">
+              <span className="text-4xl font-extrabold">€15</span>
+              <span className="text-xs font-medium text-slate-400">/ month</span>
+            </div>
+            <p className="mt-2 text-xs text-slate-300">
+              For PIs, labs, peer reviewers, medical writers, and frequent manuscript authors.
+            </p>
+            <ul className="mt-5 space-y-2.5 text-sm text-slate-200">
+              <li className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                Unlimited manuscripts &amp; unlimited citations
+              </li>
+              <li className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                Priority Upstash Redis cached verification
+              </li>
+              <li className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                Unlimited Clean <code className="font-mono text-xs">.bib</code> &amp; PDF Certificates
+              </li>
+              <li className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                Cancel anytime in 1 click
+              </li>
+            </ul>
+          </div>
+          <button
+            type="button"
+            onClick={() => onSelectPlan("pro_monthly")}
+            disabled={checkoutLoading !== null || currentTier === "pro"}
+            className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-white py-2.5 text-sm font-bold text-slate-950 hover:bg-slate-100 disabled:opacity-60"
+          >
+            <Sparkles className="h-4 w-4 text-amber-600" />
+            {currentTier === "pro"
+              ? "Pro Plan Active"
+              : checkoutLoading === "pro_monthly"
+                ? "Redirecting..."
+                : "Upgrade to Pro (€15/mo)"}
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}

@@ -1,0 +1,156 @@
+"""Export verified BibTeX files and publication-grade PDF Integrity Certificates."""
+
+from __future__ import annotations
+
+import datetime
+import html
+from typing import Any
+
+import pymupdf
+
+
+def generate_clean_bibtex(audit: dict[str, Any]) -> str:
+    """Generate a clean .bib file with verified entries and explicit warnings for flagged items."""
+    lines = [
+        f"% CiteGuard Web Clean Bibliography Export",
+        f"% Audit ID: {audit.get('audit_id')} | Verification Hash: {audit.get('verification_hash')}",
+        f"% Source File: {audit.get('filename')} | Integrity Score: {audit.get('integrity_score')}%",
+        f"% Generated UTC: {datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%SZ')}",
+        "",
+    ]
+    for idx, r in enumerate(audit.get("results") or [], start=1):
+        verdict = r.get("verdict", "UNKNOWN")
+        src = r.get("source_label") or f"Citation #{idx}"
+        if verdict == "VERIFIED" and r.get("bibtex"):
+            lines.append(f"% [{idx}] VERIFIED via {r.get('registry')} ({src})")
+            lines.append(r["bibtex"])
+            lines.append("")
+        elif r.get("bibtex"):
+            issues = " | ".join(r.get("issues") or [verdict])
+            lines.append(f"% [{idx}] WARNING — {verdict}: {issues}")
+            for bib_line in r["bibtex"].splitlines():
+                lines.append(f"% {bib_line}")
+            lines.append("")
+        else:
+            issues = " | ".join(r.get("issues") or [verdict])
+            lines.append(f"% [{idx}] EXCLUDED — {verdict} ({src}): {issues}")
+            lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _verdict_badge_html(verdict: str) -> str:
+    colors = {
+        "VERIFIED": ("#065f46", "#d1fae5", "VERIFIED"),
+        "CHIMERA_MISMATCH": ("#92400e", "#fef3c7", "CHIMERA"),
+        "RETRACTED": ("#991b1b", "#fee2e2", "RETRACTED"),
+        "FABRICATED_OR_UNRESOLVED": ("#991b1b", "#fee2e2", "FABRICATED"),
+        "REGISTRY_UNAVAILABLE": ("#334155", "#e2e8f0", "UNAVAILABLE"),
+    }
+    fg, bg, label = colors.get(verdict, ("#334155", "#e2e8f0", verdict))
+    return (
+        f'<span style="display:inline-block;padding:2px 6px;border-radius:4px;'
+        f'background:{bg};color:{fg};font-weight:700;font-size:8pt;">{label}</span>'
+    )
+
+
+def generate_pdf_certificate(audit: dict[str, Any]) -> bytes:
+    """Render a vector PDF Citation Integrity Certificate using PyMuPDF Story."""
+    now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    filename = html.escape(str(audit.get("filename") or "manuscript"))
+    audit_id = html.escape(str(audit.get("audit_id") or ""))
+    v_hash = html.escape(str(audit.get("verification_hash") or ""))
+    score = audit.get("integrity_score", 0.0)
+    score_color = "#059669" if score >= 95 else ("#d97706" if score >= 75 else "#dc2626")
+
+    rows_html: list[str] = []
+    for idx, r in enumerate(audit.get("results") or [], start=1):
+        rec = r.get("record") or {}
+        ident = html.escape(str(rec.get("doi") or rec.get("pmid") or rec.get("arxiv_id") or r.get("query") or r.get("source_label") or "-"))
+        title = html.escape(str(rec.get("title") or r.get("source_label") or "Unresolved citation")[:110])
+        issues = html.escape("; ".join(r.get("issues") or ["All registry checks passed"])[:140])
+        badge = _verdict_badge_html(str(r.get("verdict") or "UNKNOWN"))
+        reg = html.escape(str(r.get("registry") or "-"))
+        rows_html.append(
+            f"""
+            <tr>
+              <td style="font-size:8.5pt;color:#475569;">{idx}</td>
+              <td>{badge}</td>
+              <td style="font-size:8pt;font-family:monospace;">{ident}</td>
+              <td style="font-size:8.5pt;"><b>{title}</b><br/><span style="color:#64748b;font-size:7.5pt;">{reg} — {issues}</span></td>
+            </tr>
+            """
+        )
+
+    doc_html = f"""
+    <html>
+    <head>
+    <style>
+      body {{ font-family: Helvetica, Arial, sans-serif; color: #0f172a; margin: 0; padding: 0; }}
+      .header {{ background: #0f172a; color: #f8fafc; padding: 18px 22px; border-radius: 8px; margin-bottom: 14px; }}
+      .brand {{ font-size: 16pt; font-weight: 700; letter-spacing: -0.3px; }}
+      .sub {{ font-size: 9pt; color: #94a3b8; margin-top: 4px; }}
+      .kpis {{ width: 100%; border-collapse: separate; border-spacing: 8px 0; margin: 0 -8px 14px -8px; }}
+      .kpi {{ background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px 12px; width: 20%; }}
+      .kpi-label {{ font-size: 7.5pt; text-transform: uppercase; color: #64748b; font-weight: 700; }}
+      .kpi-val {{ font-size: 15pt; font-weight: 700; margin-top: 3px; }}
+      table.items {{ width: 100%; border-collapse: collapse; margin-top: 8px; }}
+      table.items th {{ text-align: left; font-size: 8pt; text-transform: uppercase; color: #475569; background: #f1f5f9; padding: 7px 6px; border-bottom: 1.5px solid #cbd5e1; }}
+      table.items td {{ padding: 7px 6px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }}
+      .meta {{ font-size: 8.5pt; color: #475569; margin-bottom: 12px; line-height: 1.45; }}
+    </style>
+    </head>
+    <body>
+      <div class="header">
+        <div class="brand">CiteGuard Citation Integrity Certificate</div>
+        <div class="sub">Cross-verified against Crossref · DataCite · PubMed (NCBI) · OpenAlex · arXiv</div>
+      </div>
+
+      <div class="meta">
+        <b>Document:</b> {filename} &nbsp;|&nbsp;
+        <b>Audit ID:</b> {audit_id} &nbsp;|&nbsp;
+        <b>Certificate Hash:</b> {v_hash} &nbsp;|&nbsp;
+        <b>Issued:</b> {now_utc}
+      </div>
+
+      <table class="kpis">
+        <tr>
+          <td class="kpi"><div class="kpi-label">Integrity Score</div><div class="kpi-val" style="color:{score_color};">{score}%</div></td>
+          <td class="kpi"><div class="kpi-label">Verified</div><div class="kpi-val" style="color:#059669;">{audit.get('verified_count', 0)}</div></td>
+          <td class="kpi"><div class="kpi-label">Chimera</div><div class="kpi-val" style="color:#d97706;">{audit.get('chimera_count', 0)}</div></td>
+          <td class="kpi"><div class="kpi-label">Fabricated</div><div class="kpi-val" style="color:#dc2626;">{audit.get('fabricated_count', 0)}</div></td>
+          <td class="kpi"><div class="kpi-label">Retracted</div><div class="kpi-val" style="color:#dc2626;">{audit.get('retracted_count', 0)}</div></td>
+        </tr>
+      </table>
+
+      <table class="items">
+        <thead>
+          <tr>
+            <th style="width:24px;">#</th>
+            <th style="width:76px;">Verdict</th>
+            <th style="width:130px;">Identifier</th>
+            <th>Canonical Registry Record &amp; Findings</th>
+          </tr>
+        </thead>
+        <tbody>
+          {''.join(rows_html) if rows_html else '<tr><td colspan="4">No citations extracted.</td></tr>'}
+        </tbody>
+      </table>
+    </body>
+    </html>
+    """
+
+    import io
+
+    story = pymupdf.Story(html=doc_html)
+    pdf_bytes_io = io.BytesIO()
+    writer = pymupdf.DocumentWriter(pdf_bytes_io)
+    mediabox = pymupdf.paper_rect("a4")
+    where = mediabox + (36, 36, -36, -36)
+    more = True
+    while more:
+        dev = writer.begin_page(mediabox)
+        more, _ = story.place(where)
+        story.draw(dev, None)
+        writer.end_page()
+    writer.close()
+    return pdf_bytes_io.getvalue()

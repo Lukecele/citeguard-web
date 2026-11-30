@@ -1,0 +1,442 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import {
+  CheckCircle2,
+  Database,
+  History,
+  Layers,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  UploadCloud,
+} from "lucide-react";
+import AuditReport from "@/components/AuditReport";
+import PricingSection from "@/components/PricingSection";
+import SingleVerifier from "@/components/SingleVerifier";
+import UploadWorkbench from "@/components/UploadWorkbench";
+import {
+  confirmCheckoutSession,
+  createCheckout,
+  fetchAccount,
+  fetchAuditById,
+  fetchHealth,
+  runAuditUpload,
+  runDemoAudit,
+  unlockAuditWithCredit,
+} from "@/lib/api";
+import type {
+  AccountInfo,
+  AuditReportData,
+  HealthInfo,
+  RecentAuditSummary,
+} from "@/lib/types";
+
+export default function HomePage() {
+  const [activeTab, setActiveTab] = useState<"audit" | "single">("audit");
+  const [health, setHealth] = useState<HealthInfo | null>(null);
+  const [account, setAccount] = useState<AccountInfo | null>(null);
+  const [recentAudits, setRecentAudits] = useState<RecentAuditSummary[]>([]);
+  const [currentAudit, setCurrentAudit] = useState<AuditReportData | null>(null);
+
+  const [loadingAudit, setLoadingAudit] = useState(false);
+  const [checkoutLoading, setCheckoutLoading] = useState<string | null>(null);
+  const [banner, setBanner] = useState<{ kind: "success" | "error" | "info"; text: string } | null>(null);
+
+  const refreshState = useCallback(async () => {
+    try {
+      const [h, acc] = await Promise.all([fetchHealth(), fetchAccount()]);
+      setHealth(h);
+      setAccount(acc.account);
+      setRecentAudits(acc.recent_audits);
+    } catch {
+      // Backend might still be booting
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshState();
+  }, [refreshState]);
+
+  // Handle Stripe or local sandbox Checkout redirects safely without SSR searchParams issues
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const checkoutState = params.get("checkout");
+    const sessionId = params.get("session_id");
+    const auditId = params.get("audit_id");
+
+    if (!checkoutState) return;
+
+    const cleanUrl = window.location.pathname;
+    window.history.replaceState({}, "", cleanUrl);
+
+    if (checkoutState === "cancelled") {
+      setBanner({ kind: "info", text: "Checkout cancelled. No charges were made." });
+      if (auditId) {
+        void fetchAuditById(auditId).then(setCurrentAudit).catch(() => {});
+      }
+      return;
+    }
+
+    if ((checkoutState === "success" || checkoutState === "demo_confirm") && sessionId) {
+      setBanner({ kind: "info", text: "Verifying payment & unlocking your full citation audit..." });
+      void confirmCheckoutSession(sessionId)
+        .then((res) => {
+          setAccount(res.account);
+          if (res.audit) {
+            setCurrentAudit(res.audit);
+          }
+          setBanner({
+            kind: "success",
+            text:
+              res.plan === "pro_monthly"
+                ? "CiteGuard Pro is now active! Unlimited manuscript audits and exports unlocked."
+                : "Payment verified! All citations and Clean .bib / PDF Certificate exports are unlocked.",
+          });
+          void refreshState();
+        })
+        .catch((err) => {
+          setBanner({
+            kind: "error",
+            text: err instanceof Error ? err.message : "Could not confirm checkout session.",
+          });
+        });
+    }
+  }, [refreshState]);
+
+  const handleRunAudit = async (file: File | null, text: string) => {
+    setLoadingAudit(true);
+    setBanner(null);
+    try {
+      const report = await runAuditUpload(file, text);
+      setCurrentAudit(report);
+      void refreshState();
+    } catch (err) {
+      setBanner({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Audit failed. Check API server connection.",
+      });
+    } finally {
+      setLoadingAudit(false);
+    }
+  };
+
+  const handleRunDemo = async () => {
+    setLoadingAudit(true);
+    setBanner(null);
+    try {
+      const report = await runDemoAudit();
+      setCurrentAudit(report);
+      void refreshState();
+    } catch (err) {
+      setBanner({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Could not load forensic demo.",
+      });
+    } finally {
+      setLoadingAudit(false);
+    }
+  };
+
+  const handleCheckout = async (plan: "single_pass" | "pro_monthly") => {
+    setCheckoutLoading(plan);
+    setBanner(null);
+    try {
+      const res = await createCheckout({
+        plan,
+        audit_id: currentAudit?.audit_id || undefined,
+      });
+      window.location.href = res.checkout_url;
+    } catch (err) {
+      setBanner({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Could not initiate Stripe Checkout.",
+      });
+      setCheckoutLoading(null);
+    }
+  };
+
+  const handleUnlockCredit = async () => {
+    if (!currentAudit) return;
+    setCheckoutLoading("credit");
+    try {
+      const unlocked = await unlockAuditWithCredit(currentAudit.audit_id);
+      setCurrentAudit(unlocked);
+      setBanner({ kind: "success", text: "1 Single Paper Pass credit applied — full audit unlocked." });
+      void refreshState();
+    } catch (err) {
+      setBanner({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Failed to apply pass credit.",
+      });
+    } finally {
+      setCheckoutLoading(null);
+    }
+  };
+
+  const freeLimit = health?.free_citation_limit ?? 15;
+
+  return (
+    <div className="min-h-screen flex flex-col">
+      {/* Top Navbar */}
+      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur-md">
+        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3.5 sm:px-6">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-emerald-400 shadow-xs">
+              <ShieldCheck className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-base font-extrabold tracking-tight text-slate-900">
+                  CiteGuard
+                </span>
+                <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-mono font-bold text-emerald-700 border border-emerald-200">
+                  WEB BETA
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Forensic Citation Integrity · Powered by{" "}
+                <a
+                  href="https://github.com/Lukecele/citeguard-mcp"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-mono underline decoration-slate-300 hover:text-slate-900"
+                >
+                  citeguard-mcp
+                </a>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            {health && (
+              <span
+                title={`Storage: ${health.storage_backend} | Stripe: ${health.stripe_mode}`}
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-mono text-slate-600"
+              >
+                <Database className="h-3 w-3 text-emerald-600" />
+                {health.cache_backend === "upstash_redis" ? "Upstash Redis" : "Local Cache"}
+              </span>
+            )}
+
+            {account && (
+              <a
+                href="#pricing"
+                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold border ${
+                  account.tier === "pro"
+                    ? "border-slate-900 bg-slate-900 text-white"
+                    : "border-slate-200 bg-white text-slate-800 hover:bg-slate-50"
+                }`}
+              >
+                {account.tier === "pro" ? (
+                  <>
+                    <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+                    Pro Unlimited
+                  </>
+                ) : (
+                  <>
+                    Free Plan
+                    {account.single_pass_credits > 0 && (
+                      <span className="rounded-full bg-emerald-100 px-1.5 py-0.2 text-[10px] text-emerald-800">
+                        {account.single_pass_credits} credit
+                      </span>
+                    )}
+                  </>
+                )}
+              </a>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6">
+        {/* Hero Header */}
+        <div className="mb-8 text-center">
+          <div className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50/70 px-3 py-1 text-xs font-semibold text-emerald-800">
+            <Layers className="h-3.5 w-3.5" />
+            5 Official Registries in Real Time: Crossref · DataCite · PubMed · OpenAlex · arXiv
+          </div>
+          <h1 className="mt-4 text-3xl font-extrabold tracking-tight text-slate-900 sm:text-5xl">
+            Stop Hallucinated &amp; Chimera Citations{" "}
+            <span className="text-emerald-700">Before Peer Review.</span>
+          </h1>
+          <p className="mx-auto mt-3 max-w-2xl text-sm text-slate-600 sm:text-base">
+            Drop your <span className="font-mono font-semibold text-slate-800">.pdf</span>,{" "}
+            <span className="font-mono font-semibold text-slate-800">.docx</span>,{" "}
+            <span className="font-mono font-semibold text-slate-800">.tex</span>, or{" "}
+            <span className="font-mono font-semibold text-slate-800">.bib</span> manuscript.
+            CiteGuard flags broken DOIs, mismatched authors/titles/years, and retracted papers in seconds.
+          </p>
+        </div>
+
+        {/* Status Notification Banner */}
+        {banner && (
+          <div
+            className={`mb-6 flex items-center gap-2.5 rounded-xl border px-4 py-3 text-sm font-medium ${
+              banner.kind === "success"
+                ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+                : banner.kind === "error"
+                  ? "border-red-200 bg-red-50 text-red-900"
+                  : "border-slate-200 bg-white text-slate-800"
+            }`}
+          >
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <span>{banner.text}</span>
+          </div>
+        )}
+
+        {/* Main Workbench Box */}
+        <div id="workbench" className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+            <div className="inline-flex rounded-xl bg-slate-100 p-1">
+              <button
+                type="button"
+                onClick={() => setActiveTab("audit")}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold transition ${
+                  activeTab === "audit"
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <UploadCloud className="h-4 w-4" />
+                Full Document Audit
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("single")}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold transition ${
+                  activeTab === "single"
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <Search className="h-4 w-4" />
+                Single Citation Inspector
+              </button>
+            </div>
+
+            <span className="text-xs text-slate-500">
+              Free preview checks up to <strong className="text-slate-800">{freeLimit} citations</strong> · Zero API key needed
+            </span>
+          </div>
+
+          {activeTab === "audit" ? (
+            <UploadWorkbench
+              loading={loadingAudit}
+              freeLimit={freeLimit}
+              onRunAudit={handleRunAudit}
+              onRunDemo={handleRunDemo}
+            />
+          ) : (
+            <SingleVerifier />
+          )}
+        </div>
+
+        {/* Active Audit Results */}
+        {currentAudit && (
+          <div className="mt-8">
+            <AuditReport
+              audit={currentAudit}
+              account={account}
+              checkoutLoading={checkoutLoading}
+              onUnlockCheckout={handleCheckout}
+              onUnlockCredit={handleUnlockCredit}
+            />
+          </div>
+        )}
+
+        {/* Recent Local / Account Audits */}
+        {recentAudits.length > 0 && (
+          <section className="mt-10 rounded-2xl border border-slate-200 bg-white p-5">
+            <div className="mb-3 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-500">
+              <History className="h-4 w-4" />
+              Recent Audits
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {recentAudits.slice(0, 6).map((ra) => (
+                <button
+                  key={ra.audit_id}
+                  type="button"
+                  onClick={() => {
+                    void fetchAuditById(ra.audit_id).then(setCurrentAudit);
+                  }}
+                  className="flex items-center justify-between rounded-xl border border-slate-200 px-3.5 py-2.5 text-left text-xs transition hover:border-slate-400 hover:bg-slate-50"
+                >
+                  <div className="min-w-0 pr-2">
+                    <div className="truncate font-semibold text-slate-900">{ra.filename}</div>
+                    <div className="font-mono text-[11px] text-slate-500">
+                      {ra.audited_citations}/{ra.total_citations} refs · {ra.integrity_score}%
+                    </div>
+                  </div>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                      ra.is_unlocked
+                        ? "bg-emerald-50 text-emerald-700"
+                        : "bg-amber-50 text-amber-800"
+                    }`}
+                  >
+                    {ra.is_unlocked ? "Unlocked" : "Preview"}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
+        <PricingSection
+          currentTier={account?.tier ?? "free"}
+          checkoutLoading={checkoutLoading}
+          onSelectPlan={handleCheckout}
+        />
+      </main>
+
+      <footer className="border-t border-slate-200 bg-white py-6 text-xs text-slate-500">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 sm:px-6">
+          <div>
+            <strong className="text-slate-800">CiteGuard Web</strong> · Built on open-source{" "}
+            <a
+              href="https://github.com/Lukecele/citeguard-mcp"
+              target="_blank"
+              rel="noreferrer"
+              className="underline hover:text-slate-900"
+            >
+              citeguard-mcp
+            </a>{" "}
+            by{" "}
+            <a
+              href="https://lucacelebrano.me"
+              target="_blank"
+              rel="noreferrer"
+              className="font-medium text-slate-700 hover:text-slate-900"
+            >
+              Luca Celebrano
+            </a>{" "}
+            (Independent Researcher, Naples, Italy)
+          </div>
+          <div className="flex flex-wrap items-center gap-4">
+            <Link href="/terms" className="hover:text-slate-900">
+              Terms
+            </Link>
+            <Link href="/privacy" className="hover:text-slate-900">
+              Privacy (GDPR)
+            </Link>
+            <Link href="/refunds" className="hover:text-slate-900">
+              Refunds
+            </Link>
+            <span className="text-slate-300">|</span>
+            <a href="https://pypi.org/project/citeguard-mcp/" target="_blank" rel="noreferrer" className="hover:text-slate-900">
+              PyPI
+            </a>
+            <a href="https://github.com/Lukecele/citeguard-mcp" target="_blank" rel="noreferrer" className="hover:text-slate-900">
+              GitHub
+            </a>
+            <a href="mailto:luca.celebrano1@gmail.com" className="hover:text-slate-900">
+              luca.celebrano1@gmail.com
+            </a>
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+}
