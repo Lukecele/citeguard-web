@@ -13,7 +13,14 @@ import urllib.request
 import uuid
 from typing import Any
 
-from citeguard_mcp.verifier import verify_citation
+from citeguard_mcp.verifier import (
+    ARXIV_REGEX,
+    DOI_REGEX,
+    PMID_REGEX,
+    _clean_doi,
+    _title_similarity,
+    verify_citation,
+)
 
 from .cache import CacheService, get_cache
 from .config import Settings, get_settings
@@ -55,7 +62,7 @@ def _cache_key(item: dict[str, Any]) -> str:
         ]
     )
     digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
-    return f"cg:verify:v2:{digest}"
+    return f"cg:verify:v3:{digest}"
 
 
 _PUBMED_THROTTLE_LOCK = threading.Lock()
@@ -207,6 +214,198 @@ def _verify_slide_shorthand(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_CROSSREF_THROTTLE_LOCK = threading.Lock()
+_LAST_CROSSREF_CALL = 0.0
+
+
+def _crossref_get_json(url: str) -> dict[str, Any] | None:
+    global _LAST_CROSSREF_CALL
+    with _CROSSREF_THROTTLE_LOCK:
+        elapsed = time.monotonic() - _LAST_CROSSREF_CALL
+        if elapsed < 0.22:
+            time.sleep(0.22 - elapsed)
+        _LAST_CROSSREF_CALL = time.monotonic()
+    return _http_get_json_light(url)
+
+
+def _author_matches_list(claimed_author: str | None, authors: list[str]) -> bool:
+    if not claimed_author or not authors:
+        return True
+    claimed_toks = [t.lower() for t in re.findall(r"[A-Za-z\u00C0-\u024F]{2,}", claimed_author)]
+    actual_toks = {
+        t.lower()
+        for a in authors
+        for t in re.findall(r"[A-Za-z\u00C0-\u024F]{2,}", str(a))
+    }
+    return bool(claimed_toks and any(tok in actual_toks for tok in claimed_toks))
+
+
+def _verify_openalex_work_record(work: dict[str, Any], *, raw_query: str, claimed_title: str | None, claimed_author: str | None, claimed_year: int | None) -> dict[str, Any]:
+    title = str(work.get("title") or "").strip()
+    authors = [
+        str((a.get("author") or {}).get("display_name") or "").strip()
+        for a in (work.get("authorships") or [])
+        if (a.get("author") or {}).get("display_name")
+    ]
+    year = work.get("publication_year")
+    doi_raw = str(work.get("doi") or "").replace("https://doi.org/", "").strip()
+    journal = str(((work.get("primary_location") or {}).get("source") or {}).get("display_name") or "OpenAlex")
+    url = str(work.get("doi") or work.get("id") or "")
+    is_retracted = bool(work.get("is_retracted"))
+
+    issues: list[str] = []
+    checks: dict[str, Any] = {}
+    if claimed_title:
+        sim = _title_similarity(claimed_title, title)
+        checks["title_similarity"] = sim
+        if sim < 0.48:
+            issues.append(f"CHIMERA TITLE MISMATCH: Claimed title '{claimed_title}' differs from '{title}' ({sim:.0%}).")
+    if claimed_author and authors:
+        am = _author_matches_list(claimed_author, authors)
+        checks["author_match"] = am
+        if not am:
+            issues.append(f"CHIMERA AUTHOR MISMATCH: Claimed author '{claimed_author}' not found among actual authors ({', '.join(authors[:4])}).")
+    if claimed_year is not None and year:
+        delta = abs(int(claimed_year) - int(year))
+        checks["year_delta"] = delta
+        if delta > 2:
+            issues.append(f"YEAR MISMATCH: Claimed publication year {claimed_year} differs from official registry year {year}.")
+
+    if is_retracted:
+        verdict = "RETRACTED"
+        issues.insert(0, "RETRACTION ALERT: OpenAlex reports this publication as retracted.")
+    elif issues:
+        verdict = "CHIMERA_MISMATCH"
+    else:
+        verdict = "VERIFIED"
+
+    first_tok = re.findall(r"[a-z]+", (authors[0] if authors else "ref").lower())
+    cite_key = f"{first_tok[-1] if first_tok else 'ref'}{year or 'nd'}"
+    bib = (
+        f"@article{{{cite_key},\n"
+        f"  author = {{{' and '.join(authors[:10])}}},\n"
+        f"  title = {{{title}}},\n"
+        f"  journal = {{{journal}}},\n"
+        f"  year = {{{year or ''}}},\n"
+        + (f"  doi = {{{doi_raw}}},\n" if doi_raw else "")
+        + f"  url = {{{url}}},\n}}"
+    )
+    apa = f"{', '.join(authors[:3])} ({year or 'n.d.'}). {title}. {journal}. {url}".strip()
+
+    return {
+        "verified": verdict == "VERIFIED",
+        "verdict": verdict,
+        "identifier_type": "title_query",
+        "registry": "OpenAlex",
+        "query": raw_query,
+        "record": {
+            "registry": "OpenAlex",
+            "doi": doi_raw or None,
+            "title": title,
+            "authors": authors,
+            "year": year,
+            "journal": journal,
+            "url": url,
+            "citation_count": work.get("cited_by_count", 0),
+            "is_retracted": is_retracted,
+            "retraction_notices": ["OpenAlex is_retracted=True"] if is_retracted else [],
+        },
+        "checks": checks,
+        "issues": issues,
+        "recommendation": "Verified via OpenAlex scholarly graph." if verdict == "VERIFIED" else "Review mismatched metadata.",
+        "bibtex": bib,
+        "apa": apa,
+    }
+
+
+def _verify_freetext_reference(item: dict[str, Any]) -> dict[str, Any]:
+    raw_query = str(item.get("identifier") or "").strip()
+    claimed_title = item.get("claimed_title") or raw_query
+    claimed_author = item.get("claimed_author")
+    claimed_year = item.get("claimed_year")
+    search_title = str(claimed_title or raw_query).strip()
+    if len(search_title) > 220:
+        search_title = search_title[:220]
+
+    # 1. Search OpenAlex works first (generous rate limit, covers proceedings + arXiv + journals)
+    oa_params = urllib.parse.urlencode({"search": search_title, "per-page": "5", "mailto": "luca.celebrano1@gmail.com"})
+    oa_data = _http_get_json_light(f"https://api.openalex.org/works?{oa_params}")
+
+    best_oa: dict[str, Any] | None = None
+    best_oa_score = -1.0
+    for w in (oa_data or {}).get("results", []):
+        w_title = str(w.get("title") or "").strip()
+        sim = _title_similarity(search_title, w_title)
+        if sim < 0.52:
+            continue
+        w_authors = [str((a.get("author") or {}).get("display_name") or "") for a in (w.get("authorships") or [])]
+        w_year = w.get("publication_year")
+        score = sim
+        if claimed_author and _author_matches_list(claimed_author, w_authors):
+            score += 0.40
+        if claimed_year and w_year and abs(int(claimed_year) - int(w_year)) <= 1:
+            score += 0.25
+        if score > best_oa_score:
+            best_oa_score = score
+            best_oa = w
+
+    if best_oa:
+        doi_url = str(best_oa.get("doi") or "")
+        doi = _clean_doi(doi_url.replace("https://doi.org/", "")) if doi_url else ""
+        w_authors = [str((a.get("author") or {}).get("display_name") or "") for a in (best_oa.get("authorships") or [])]
+        w_year = best_oa.get("publication_year")
+        # If OpenAlex match clearly aligns with author/year, verify via DOI safely or return OpenAlex record directly
+        if doi and _author_matches_list(claimed_author, w_authors):
+            try:
+                res = verify_citation(doi, claimed_title=claimed_title, claimed_author=claimed_author, claimed_year=claimed_year)
+                if res.get("verdict") != "REGISTRY_UNAVAILABLE":
+                    return res
+            except TypeError:
+                pass
+        return _verify_openalex_work_record(
+            best_oa,
+            raw_query=raw_query,
+            claimed_title=claimed_title,
+            claimed_author=claimed_author,
+            claimed_year=claimed_year,
+        )
+
+    # 2. Polite Crossref multi-candidate fallback (rows=5, mailto=, throttled)
+    cr_params = urllib.parse.urlencode({"query.bibliographic": search_title, "rows": "5", "mailto": "luca.celebrano1@gmail.com"})
+    cr_data = _crossref_get_json(f"https://api.crossref.org/works?{cr_params}")
+    best_doi: str | None = None
+    best_cr_score = -1.0
+    for cand in (cr_data or {}).get("message", {}).get("items", []):
+        titles = cand.get("title") or []
+        c_title = str(titles[0] if titles else "").strip()
+        sim = _title_similarity(search_title, c_title)
+        if sim < 0.55:
+            continue
+        c_authors = [str(a.get("family") or "") for a in (cand.get("author") or [])]
+        c_doi = cand.get("DOI")
+        if not c_doi:
+            continue
+        score = sim + (0.40 if claimed_author and _author_matches_list(claimed_author, c_authors) else 0.0)
+        if score > best_cr_score:
+            best_cr_score = score
+            best_doi = str(c_doi)
+
+    if best_doi:
+        try:
+            return verify_citation(best_doi, claimed_title=claimed_title, claimed_author=claimed_author, claimed_year=claimed_year)
+        except TypeError:
+            pass
+
+    return {
+        "verified": False,
+        "verdict": "FABRICATED_OR_UNRESOLVED",
+        "identifier_type": "title_query",
+        "query": raw_query,
+        "issues": [f"Identifier or citation '{raw_query}' does not resolve in OpenAlex, Crossref, DataCite, PubMed, or arXiv."],
+        "recommendation": "Remove or replace this citation; verify title, author surname, and year.",
+    }
+
+
 def verify_item_cached(item: dict[str, Any], cache: CacheService | None = None) -> dict[str, Any]:
     """Verify a single extracted citation item, backed by Upstash/memory TTL cache."""
     if str(item.get("identifier", "")).startswith("MISSING_BIBTEX_KEY:"):
@@ -234,15 +433,33 @@ def verify_item_cached(item: dict[str, Any], cache: CacheService | None = None) 
         result["cached"] = True
         return result
 
-    if str(item.get("identifier", "")).startswith("SLIDE_REF:"):
+    ident = str(item.get("identifier") or "")
+    has_direct_id = bool(
+        DOI_REGEX.search(ident)
+        or PMID_REGEX.search(ident)
+        or ARXIV_REGEX.search(ident)
+        or re.match(r"^\d{4}\.\d{4,5}(?:v\d+)?$", ident.strip())
+    )
+    if ident.startswith("SLIDE_REF:"):
         res = _verify_slide_shorthand(item)
+    elif has_direct_id:
+        try:
+            res = verify_citation(
+                ident,
+                claimed_title=item.get("claimed_title"),
+                claimed_author=item.get("claimed_author"),
+                claimed_year=item.get("claimed_year"),
+            )
+        except TypeError:
+            res = {
+                "verified": False,
+                "verdict": "REGISTRY_UNAVAILABLE",
+                "identifier_type": "doi",
+                "query": ident,
+                "issues": [f"Upstream metadata date-parts malformed for '{ident}'."],
+            }
     else:
-        res = verify_citation(
-            item["identifier"],
-            claimed_title=item.get("claimed_title"),
-            claimed_author=item.get("claimed_author"),
-            claimed_year=item.get("claimed_year"),
-        )
+        res = _verify_freetext_reference(item)
 
     # Fix false CHIMERA AUTHOR MISMATCH on 2-letter surnames (e.g. Wu, Li, He, Xu)
     claimed_author = str(item.get("claimed_author") or "").strip()

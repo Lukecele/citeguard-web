@@ -493,4 +493,52 @@ def test_slide_shorthand_extraction_and_two_letter_surname_match():
     assert res["issues"] == []
 
 
+def test_external_journal_two_column_and_latex_newblock_extraction():
+    """Verify real-world journal PDFs (Nature style, acronym titles, non-.the join) and LaTeX \\newblock/CoRR."""
+    from app.extractor import _rejoin_pdf_wrapped_dois
+
+    # Sentence-ending '.' before prose 'the copyright holder' must NOT merge into the DOI
+    wrapped = _rejoin_pdf_wrapped_dois(
+        "available at https://doi.org/10.1038/s41467-021-24912-0.\nthe copyright holder\n"
+        "Also wrapped hyphen: 10.1056/\nNEJMoa2027071."
+    )
+    assert "10.1038/s41467-021-24912-0.the" not in wrapped
+    assert "10.1056/NEJMoa2027071" in wrapped
+
+    nature_refs = """
+    References
+    1.
+    Ravi, M., Ranocchiari, M. & van Bokhoven, J. A. The direct catalytic oxidation of methane to methanol. Angew. Chem. Int. Ed. 56, 16464 (2017).
+    5.
+    Volodin, A. M. & Cherkashin, A. E. ERS spectrum of methyl radicals on ZnO surface. React. Kinet. Catal. Lett. 18, 243 (1982).
+    Author contributions
+    J.Y. conceived the project. 10.1038/s41467-021-24912-0
+    """
+    n_items = extract_citations_smart(nature_refs)
+    titles = [it.get("claimed_title") or "" for it in n_items]
+    assert any("direct catalytic oxidation of methane" in t for t in titles)
+    assert any("ERS spectrum of methyl radicals" in t for t in titles)
+    assert not any("18, 243" in (it.get("identifier") or "") for it in n_items)
+
+    tex_src = r"""
+    \begin{thebibliography}{10}
+    \bibitem{bahdanau2014}
+    Dzmitry Bahdanau, Kyunghyun Cho, and Yoshua Bengio.
+    \newblock Neural machine translation by jointly learning to align and translate.
+    \newblock {\em CoRR}, abs/1409.0473, 2014.
+    \bibitem{hochreiter1997}
+    Sepp Hochreiter and J{\"u}rgen Schmidhuber.
+    \newblock Long short-term memory.
+    \newblock {\em Neural computation}, 9(8):1735--1780, 1997.
+    \end{thebibliography}
+    """
+    t_items = extract_citations_smart(tex_src)
+    by_id = {it["identifier"]: it for it in t_items}
+    assert "arXiv:1409.0473" in by_id
+    assert by_id["arXiv:1409.0473"]["claimed_author"] == "Bahdanau"
+    lstm = next(it for it in t_items if "Long short-term memory" in (it.get("claimed_title") or ""))
+    assert lstm["claimed_author"] == "Hochreiter"
+    assert "\\newblock" not in lstm["identifier"]
+
+
 
