@@ -540,5 +540,8 @@ def test_external_journal_two_column_and_latex_newblock_extraction():
     assert lstm["claimed_author"] == "Hochreiter"
     assert "\\newblock" not in lstm["identifier"]
 
+    vancouver_bib = extract_citations_smart(r"\bibitem{hata2016} Hata AN. Nat Med 2016. doi:10.1038/nm.4040")
+    assert vancouver_bib[0]["claimed_author"] == "Hata"
+
 
 

@@ -345,11 +345,16 @@ def _extract_bibtex_entries(text: str) -> tuple[list[dict[str, Any]], set[str]]:
 
 
 def _extract_first_author_surname(author_text: str) -> str | None:
-    """Extract primary author surname from either 'Last, F.' or 'First Last' citation formats."""
+    """Extract primary author surname from 'Last, F.', 'Last FI.', or 'First Last' citation formats."""
     cleaned = re.sub(r"\s+", " ", (author_text or "").strip(" ,.;:"))
     if not cleaned:
         return None
-    head = re.split(r"\s+(?:and|&)\s+|;|\s+et\s+al\.?", cleaned, maxsplit=1)[0].strip()
+    # Stop before journal/title clauses when first author ends with initials + period (e.g. 'Hata AN. Nat Med 2016')
+    clause_m = re.match(r"^([A-Z][A-Za-z\u00C0-\u024F'\-]+(?:\s+[A-Z]{1,3})?)\.\s+", cleaned)
+    if clause_m:
+        head = clause_m.group(1)
+    else:
+        head = re.split(r"\s+(?:and|&)\s+|;|\s+et\s+al\.?", cleaned, maxsplit=1)[0].strip()
     if "," in head:
         before_comma, after_comma = [p.strip() for p in head.split(",", 1)]
         before_words = re.findall(r"[A-Za-z\u00C0-\u024F'\-]+", before_comma)
@@ -364,8 +369,8 @@ def _extract_first_author_surname(author_text: str) -> str | None:
     words = re.findall(r"[A-Za-z\u00C0-\u024F'\-]+", head)
     if not words:
         return None
-    # 'M. Mori' vs 'Sepp Hochreiter' vs 'Wu YL'
-    if len(words) >= 2 and len(words[-1]) <= 2 and len(words[0]) >= 2 and words[0][0].isupper():
+    # 'M. Mori' vs 'Sepp Hochreiter' vs 'Hata AN' / 'Wu YL'
+    if len(words) >= 2 and (len(words[-1]) <= 2 or words[-1].isupper()) and len(words[0]) >= 2 and words[0][0].isupper():
         return words[0]
     return words[-1]
 
