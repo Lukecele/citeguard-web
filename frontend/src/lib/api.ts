@@ -92,10 +92,10 @@ export async function fetchAccount(): Promise<{
   return apiFetch("/api/account/me", {}, { retries: 0 });
 }
 
-export async function runAuditUpload(file: File | null, text: string): Promise<AuditReportData> {
+export async function runAuditUpload(files: File[], text: string): Promise<AuditReportData> {
   const formData = new FormData();
-  if (file) {
-    formData.append("file", file);
+  for (const f of files) {
+    formData.append("files", f);
   }
   if (text.trim()) {
     formData.append("text", text.trim());

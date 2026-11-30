@@ -1,11 +1,14 @@
-"""Multi-format manuscript text extraction (.pdf, .docx, .tex, .bib, .md, .txt)
-and context-aware citation & prose chimera parser.
+"""Multi-format manuscript text extraction (.pdf, .docx, .tex, .bib, .md, .txt, .zip)
+and context-aware citation, LaTeX \bibitem, footnote, hyperlink & prose chimera parser.
 """
 
 from __future__ import annotations
 
 import io
 import re
+import urllib.parse
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -18,13 +21,19 @@ from citeguard_mcp.verifier import (
     _clean_doi,
 )
 
-SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".tex", ".bib", ".md", ".txt"}
+SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".tex", ".bib", ".md", ".txt", ".zip"}
+_ZIP_TEXT_EXTENSIONS = {".tex", ".bib", ".md", ".txt"}
 
 _REF_HEADING_RE = re.compile(
-    r"^\s*(?:#+\s*|\\section\*?\{)?(?:references|bibliography|works\s+cited|literature\s+cited)\s*\}?\s*$",
+    r"^\s*(?:#+\s*|\\section\*?\{|\\chapter\*?\{)?(?:references|bibliography|works\s+cited|literature\s+cited)\s*\}?\s*$",
     re.IGNORECASE | re.MULTILINE,
 )
 _NUMBERED_REF_SPLIT_RE = re.compile(r"(?m)^(?:\[\d{1,3}\]|\d{1,3}\.)\s+")
+_BIBITEM_RE = re.compile(
+    r"\\bibitem(?:\s*\[[^\]]*\])?\s*\{([^}]+)\}([\s\S]*?)(?=\\bibitem|\\end\{thebibliography\}|$)",
+    re.IGNORECASE,
+)
+_TEX_CITE_CMD_RE = re.compile(r"\\(?:no)?cite[tp]?\*?(?:\[[^\]]*\])*\{([^}]+)\}")
 _PROSE_AUTHOR_YEAR_RE = re.compile(
     r"(?:"
     r"([A-Z][A-Za-z\u00C0-\u024F'\-]+)(?:\s+et\s+al\.|\s+(?:&|and)\s+[A-Z][A-Za-z\u00C0-\u024F'\-]+)?\s*\((\d{4})[a-z]?\)"
@@ -35,17 +44,80 @@ _PROSE_AUTHOR_YEAR_RE = re.compile(
 _REF_ENTRY_YEAR_RE = re.compile(r"(?:^|[\s\.;,(])((?:19|20)\d{2})[a-z]?(?:[\s\.;,):]|$)")
 
 
-def _rejoin_pdf_wrapped_dois(text: str) -> str:
-    """Repair DOIs split across PDF line breaks after '/' or '-'."""
-    # Example: "10.1038/\ns41586-021-03819-2" or "10.1038/s41586-\n021-03819-2"
+def _decode_text_bytes(raw_bytes: bytes) -> str:
+    """Decode UTF-8 (stripping BOM) or Latin-1 fallback and normalize line endings."""
+    text = raw_bytes.decode("utf-8-sig", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _normalize_url_encoded_dois(text: str) -> str:
+    """Decode %2F inside doi.org URLs (common in PDF link annotations)."""
     return re.sub(
-        r"(10\.\d{4,9}/(?:[^\s\]\)]*[/-])?)\s*\n\s*([A-Za-z0-9._;()/:-]+)",
+        r"(https?://(?:dx\.)?doi\.org/)(10\.\d{4,9}[^\s\]\)]+)",
+        lambda m: f"{m.group(1)}{urllib.parse.unquote(m.group(2))}",
+        text,
+        flags=re.IGNORECASE,
+    )
+
+
+def _rejoin_pdf_wrapped_dois(text: str) -> str:
+    """Repair DOIs split across PDF line breaks after '/', '-', or '.'."""
+    text = _normalize_url_encoded_dois(text)
+    return re.sub(
+        r"(10\.\d{4,9}/(?:[^\s\]\)]*[/.:-])?)\s*\n\s*([A-Za-z0-9._;()/:-]+)",
         r"\1\2",
         text,
     )
 
 
-def extract_text_from_upload(filename: str, raw_bytes: bytes) -> tuple[str, str]:
+def _clean_latex_markup(text: str) -> str:
+    """Strip common LaTeX inline formatting while preserving BibTeX blocks & identifier characters."""
+    out = text.replace("\\_", "_").replace("\\&", "&").replace("~", " ")
+    out = re.sub(r"\\href\{([^}]+)\}\{([^}]*)\}", r"\2 (\1)", out)
+    out = re.sub(r"\\url\{([^}]+)\}", r"\1", out)
+    out = re.sub(r"\\doi\{([^}]+)\}", r"doi:\1", out)
+    out = re.sub(r"\\(?:emph|textit|textbf|texttt|textrm)\{([^{}]*)\}", r"\1", out)
+    return out
+
+
+def _extract_docx_notes_xml(raw_bytes: bytes) -> list[str]:
+    """Extract text from Word footnotes.xml and endnotes.xml inside a .docx archive."""
+    notes: list[str] = []
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+            for member in ("word/footnotes.xml", "word/endnotes.xml"):
+                if member not in zf.namelist():
+                    continue
+                root = ET.fromstring(zf.read(member))
+                # Collect text paragraphs inside w:footnote / w:endnote excluding separator entries
+                for elem in root.iter():
+                    tag = elem.tag.rsplit("}", 1)[-1]
+                    if tag in {"footnote", "endnote"}:
+                        note_type = next(
+                            (v for k, v in elem.attrib.items() if k.endswith("type")),
+                            "",
+                        )
+                        if note_type in {"separator", "continuationSeparator"}:
+                            continue
+                        chunks = [
+                            t.text
+                            for t in elem.iter()
+                            if t.tag.rsplit("}", 1)[-1] == "t" and t.text
+                        ]
+                        joined = " ".join("".join(chunks).split()).strip()
+                        if joined:
+                            notes.append(joined)
+    except Exception:
+        pass
+    return notes
+
+
+def extract_text_from_upload(
+    filename: str,
+    raw_bytes: bytes,
+    *,
+    max_total_bytes: int = 20 * 1024 * 1024,
+) -> tuple[str, str]:
     """Extract normalized plain text and file format tag from uploaded manuscript bytes."""
     ext = Path(filename or "document.txt").suffix.lower() or ".txt"
     if ext not in SUPPORTED_EXTENSIONS:
@@ -55,10 +127,21 @@ def extract_text_from_upload(filename: str, raw_bytes: bytes) -> tuple[str, str]
 
     if ext == ".pdf":
         parts: list[str] = []
+        link_uris: list[str] = []
         with pymupdf.open(stream=raw_bytes, filetype="pdf") as doc:
             for page in doc:
-                parts.append(page.get_text("text"))
-        return _rejoin_pdf_wrapped_dois("\n".join(parts)), "pdf"
+                parts.append(page.get_text("text", sort=True))
+                for link in page.get_links():
+                    uri = str(link.get("uri") or "").strip()
+                    if any(
+                        host in uri.lower()
+                        for host in ("doi.org/", "pubmed.ncbi.nlm.nih.gov/", "arxiv.org/abs/", "arxiv.org/pdf/")
+                    ):
+                        link_uris.append(uri)
+        combined = "\n".join(parts)
+        if link_uris:
+            combined += "\n" + "\n".join(f"[PDF Link: {u}]" for u in dict.fromkeys(link_uris))
+        return _rejoin_pdf_wrapped_dois(combined), "pdf"
 
     if ext == ".docx":
         document = docx.Document(io.BytesIO(raw_bytes))
@@ -68,20 +151,62 @@ def extract_text_from_upload(filename: str, raw_bytes: bytes) -> tuple[str, str]
                 row_txt = " | ".join(cell.text.strip() for cell in row.cells if cell.text.strip())
                 if row_txt:
                     blocks.append(row_txt)
-        # Preserve explicit hyperlink targets (often carry doi.org URLs not shown verbatim in text)
+        blocks.extend(_extract_docx_notes_xml(raw_bytes))
         for rel in document.part.rels.values():
             target = getattr(rel, "target_ref", "") or ""
             if "doi.org/" in target or "pubmed.ncbi.nlm.nih.gov/" in target or "arxiv.org/" in target:
                 blocks.append(f" [Hyperlink: {target}]")
-        return "\n".join(blocks), "docx"
+        return _normalize_url_encoded_dois("\n".join(blocks)), "docx"
 
-    text = raw_bytes.decode("utf-8", errors="replace")
+    if ext == ".zip":
+        texts: list[str] = []
+        extracted_total = 0
+        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+            for info in zf.infolist()[:120]:
+                if info.is_dir():
+                    continue
+                inner_ext = Path(info.filename).suffix.lower()
+                if inner_ext not in _ZIP_TEXT_EXTENSIONS:
+                    continue
+                if info.file_size > max_total_bytes or extracted_total + info.file_size > max_total_bytes:
+                    raise ValueError("Archive uncompressed text exceeds maximum safety limit.")
+                data = zf.read(info.filename)
+                extracted_total += len(data)
+                texts.append(f"\n% === {Path(info.filename).name} ===\n{_decode_text_bytes(data)}")
+        if not texts:
+            raise ValueError("ZIP archive contains no readable .tex, .bib, .md, or .txt files.")
+        return "\n".join(texts), "zip"
+
+    text = _decode_text_bytes(raw_bytes)
     return text, ext.lstrip(".")
 
 
-def _extract_bibtex_entries(text: str) -> list[dict[str, Any]]:
+def extract_text_from_uploads(files: list[tuple[str, bytes]]) -> tuple[str, str, str]:
+    """Merge multiple uploaded files (e.g., manuscript.tex + references.bib) cleanly."""
+    if not files:
+        raise ValueError("No files uploaded.")
+    if len(files) == 1:
+        name, raw = files[0]
+        txt, fmt = extract_text_from_upload(name, raw)
+        return txt, name, fmt
+
+    chunks: list[str] = []
+    formats: list[str] = []
+    names: list[str] = []
+    for name, raw in files[:10]:
+        txt, fmt = extract_text_from_upload(name, raw)
+        names.append(name)
+        formats.append(fmt)
+        chunks.append(f"\n% === {name} ===\n{txt}")
+    merged_fmt = "tex+bib" if {"tex", "bib"} <= set(formats) else "+".join(dict.fromkeys(formats))
+    label = ", ".join(names[:3]) + (f" (+{len(names) - 3})" if len(names) > 3 else "")
+    return "\n".join(chunks), label, merged_fmt[:24]
+
+
+def _extract_bibtex_entries(text: str) -> tuple[list[dict[str, Any]], set[str]]:
     """Parse @type{key, ...} blocks using balanced brace counting so nested braces do not truncate."""
     entries: list[dict[str, Any]] = []
+    bib_keys: set[str] = set()
     start_re = re.compile(r"@(\w+)\s*\{\s*([^,\s]+)\s*,", re.IGNORECASE)
     pos = 0
     while True:
@@ -105,13 +230,15 @@ def _extract_bibtex_entries(text: str) -> list[dict[str, Any]]:
             idx += 1
         body = text[m.end() : idx - 1]
         pos = idx
+        bib_keys.add(key.lower())
 
-        doi_m = re.search(r"\bdoi\s*=\s*[\{\"]([^\"}]+)[\"\}]", body, re.IGNORECASE)
-        eprint_m = re.search(r"\beprint\s*=\s*[\{\"]([^\"}]+)[\"\}]", body, re.IGNORECASE)
-        pmid_m = re.search(r"\bpmid\s*=\s*[\{\"]?(\d{4,9})[\"\}]?", body, re.IGNORECASE)
-        title_m = re.search(r"\btitle\s*=\s*(?:\{((?:[^{}]|\{[^{}]*\})*)\}|\"([^\"]+)\")", body, re.IGNORECASE)
-        author_m = re.search(r"\bauthor\s*=\s*(?:\{((?:[^{}]|\{[^{}]*\})*)\}|\"([^\"]+)\")", body, re.IGNORECASE)
-        year_m = re.search(r"\byear\s*=\s*[\{\"]?(\d{4})[\"\}]?", body, re.IGNORECASE)
+        clean_body = _clean_latex_markup(body)
+        doi_m = re.search(r"\bdoi\s*=\s*[\{\"]([^\"}]+)[\"\}]", clean_body, re.IGNORECASE)
+        eprint_m = re.search(r"\beprint\s*=\s*[\{\"]([^\"}]+)[\"\}]", clean_body, re.IGNORECASE)
+        pmid_m = re.search(r"\bpmid\s*=\s*[\{\"]?(\d{4,9})[\"\}]?", clean_body, re.IGNORECASE)
+        title_m = re.search(r"\btitle\s*=\s*(?:\{((?:[^{}]|\{[^{}]*\})*)\}|\"([^\"]+)\")", clean_body, re.IGNORECASE)
+        author_m = re.search(r"\bauthor\s*=\s*(?:\{((?:[^{}]|\{[^{}]*\})*)\}|\"([^\"]+)\")", clean_body, re.IGNORECASE)
+        year_m = re.search(r"\byear\s*=\s*[\{\"]?(\d{4})[\"\}]?", clean_body, re.IGNORECASE)
 
         raw_title = (title_m.group(1) or title_m.group(2) or "").strip() if title_m else None
         raw_author = (author_m.group(1) or author_m.group(2) or "").strip() if author_m else None
@@ -142,12 +269,12 @@ def _extract_bibtex_entries(text: str) -> list[dict[str, Any]]:
                     "raw_context": body[:240].strip(),
                 }
             )
-    return entries
+    return entries, bib_keys
 
 
 def _parse_reference_line(ref_text: str, idx_label: str) -> dict[str, Any] | None:
-    """Parse a numbered or bibliography reference line into identifier + claimed metadata."""
-    cleaned = " ".join(ref_text.split()).strip()
+    """Parse a bibliography or \\bibitem reference block into identifier + claimed metadata."""
+    cleaned = " ".join(_clean_latex_markup(ref_text).split()).strip()
     if len(cleaned) < 20:
         return None
 
@@ -163,20 +290,16 @@ def _parse_reference_line(ref_text: str, idx_label: str) -> dict[str, Any] | Non
     elif arxiv_m:
         ident = f"arXiv:{arxiv_m.group(1)}"
 
-    # Heuristic extraction of first surname, year, and probable title
     year_m = _REF_ENTRY_YEAR_RE.search(cleaned)
     claimed_year = int(year_m.group(1)) if year_m else None
 
     first_author_m = re.match(r"^\s*([A-Z][A-Za-z\u00C0-\u024F'\-]+)(?:[\s,])", cleaned)
     claimed_author = first_author_m.group(1) if first_author_m else None
 
-    # Strip trailing doi/url/pmid noise before extracting candidate sentence-like title
     no_tail = re.sub(r"(?:https?://\S+|doi:\s*\S+|pmid:\s*\d+|arxiv:\s*\S+).*$", "", cleaned, flags=re.IGNORECASE)
     sentences = [s.strip(" \"'.") for s in re.split(r"\.\s+|\?\s+", no_tail) if len(s.strip()) >= 18]
-    # Usually index 0 = author block (or "Author (Year)"), index 1 = paper title
     claimed_title: str | None = None
     if len(sentences) >= 2:
-        # Pick longest plausible title segment among sentences 1..2 (avoiding pure journal strings)
         candidates = sentences[1:3]
         claimed_title = max(candidates, key=len)
     elif not ident and sentences:
@@ -198,6 +321,29 @@ def _parse_reference_line(ref_text: str, idx_label: str) -> dict[str, Any] | Non
     }
 
 
+def _coalesce_unnumbered_reference_lines(ref_section: str) -> list[str]:
+    """Rejoin multi-line wrapped APA/Harvard/Nature references inside PDF/text sections."""
+    entries: list[str] = []
+    current: list[str] = []
+    new_entry_re = re.compile(r"^[A-Z][A-Za-z\u00C0-\u024F'\-]+,\s+[A-Z]")
+
+    for raw_line in ref_section.splitlines():
+        line = raw_line.strip()
+        if not line:
+            if current:
+                entries.append(" ".join(current))
+                current = []
+            continue
+        if new_entry_re.match(line) and current:
+            entries.append(" ".join(current))
+            current = [line]
+        else:
+            current.append(line)
+    if current:
+        entries.append(" ".join(current))
+    return [e for e in entries if len(e) >= 25]
+
+
 def _extract_prose_context(text: str, match_start: int) -> tuple[str | None, int | None]:
     """Inspect ~180 characters preceding an inline DOI/PMID/arXiv for '(Author, Year)' cues."""
     window = text[max(0, match_start - 180) : match_start]
@@ -212,9 +358,8 @@ def _extract_prose_context(text: str, match_start: int) -> tuple[str | None, int
 
 def extract_citations_smart(text: str) -> list[dict[str, Any]]:
     """
-    Extract citations cleanly from BibTeX, LaTeX, Markdown, PDF/DOCX reference sections,
-    and inline prose citations while capturing surrounding (Author, Year) and title cues
-    for Chimera hallucination detection.
+    Extract citations cleanly from BibTeX, LaTeX (\\bibitem, \\cite, \\href, \\_),
+    Markdown, PDF/DOCX reference sections, and inline prose citations.
     """
     extracted: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -226,13 +371,44 @@ def extract_citations_smart(text: str) -> list[dict[str, Any]]:
             extracted.append(item)
 
     # 1. Balanced-brace BibTeX entries
-    for entry in _extract_bibtex_entries(text):
+    bib_entries, bib_keys = _extract_bibtex_entries(text)
+    for entry in bib_entries:
         _add(entry)
 
-    # 2. References / Bibliography section items (both linked and unlinked)
-    ref_heading = _REF_HEADING_RE.search(text)
+    # 2. LaTeX \bibitem{key} entries inside thebibliography
+    bibitem_keys: set[str] = set()
+    for m in _BIBITEM_RE.finditer(text):
+        key = m.group(1).strip()
+        bibitem_keys.add(key.lower())
+        parsed = _parse_reference_line(m.group(2), f"\\bibitem{{{key}}}")
+        if parsed:
+            _add(parsed)
+
+    # Flag orphan LaTeX \cite{missing_key} ONLY if a bibliography dictionary (.bib or \bibitem) exists in input
+    known_tex_keys = bib_keys | bibitem_keys
+    if known_tex_keys:
+        for cm in _TEX_CITE_CMD_RE.finditer(text):
+            for raw_key in cm.group(1).split(","):
+                k = raw_key.strip()
+                if k and k.lower() not in known_tex_keys:
+                    _add(
+                        {
+                            "source_label": f"Orphan LaTeX \\cite{{{k}}}",
+                            "identifier": f"MISSING_BIBTEX_KEY:{k}",
+                            "claimed_title": None,
+                            "claimed_author": None,
+                            "claimed_year": None,
+                            "raw_context": cm.group(0),
+                        }
+                    )
+
+    # Normalize LaTeX markup before prose / bibliography scanning
+    scan_text = _clean_latex_markup(_normalize_url_encoded_dois(text))
+
+    # 3. References / Bibliography section items (both linked and unlinked)
+    ref_heading = _REF_HEADING_RE.search(scan_text)
     if ref_heading:
-        ref_section = text[ref_heading.end() : ref_heading.end() + 60_000]
+        ref_section = scan_text[ref_heading.end() : ref_heading.end() + 80_000]
         chunks = _NUMBERED_REF_SPLIT_RE.split(ref_section)
         num_markers = _NUMBERED_REF_SPLIT_RE.findall(ref_section)
         if len(chunks) > 1:
@@ -242,16 +418,15 @@ def extract_citations_smart(text: str) -> list[dict[str, Any]]:
                 if parsed:
                     _add(parsed)
         else:
-            for line_no, line in enumerate(ref_section.splitlines(), start=1):
-                if len(line.strip()) >= 25:
-                    parsed = _parse_reference_line(line, f"#{line_no}")
-                    if parsed:
-                        _add(parsed)
+            for line_no, block in enumerate(_coalesce_unnumbered_reference_lines(ref_section), start=1):
+                parsed = _parse_reference_line(block, f"#{line_no}")
+                if parsed:
+                    _add(parsed)
 
-    # 3. Inline DOIs (with prose Author/Year chimera context)
-    for m in DOI_REGEX.finditer(text):
+    # 4. Inline DOIs (with prose Author/Year chimera context)
+    for m in DOI_REGEX.finditer(scan_text):
         doi = _clean_doi(m.group(1))
-        author, year = _extract_prose_context(text, m.start())
+        author, year = _extract_prose_context(scan_text, m.start())
         _add(
             {
                 "source_label": f"DOI {doi}",
@@ -259,14 +434,14 @@ def extract_citations_smart(text: str) -> list[dict[str, Any]]:
                 "claimed_title": None,
                 "claimed_author": author,
                 "claimed_year": year,
-                "raw_context": text[max(0, m.start() - 90) : m.end() + 40].replace("\n", " ").strip(),
+                "raw_context": scan_text[max(0, m.start() - 90) : m.end() + 40].replace("\n", " ").strip(),
             }
         )
 
-    # 4. Inline PubMed PMIDs
-    for m in PMID_REGEX.finditer(text):
+    # 5. Inline PubMed PMIDs
+    for m in PMID_REGEX.finditer(scan_text):
         pmid = f"PMID:{m.group(1)}"
-        author, year = _extract_prose_context(text, m.start())
+        author, year = _extract_prose_context(scan_text, m.start())
         _add(
             {
                 "source_label": pmid,
@@ -274,14 +449,14 @@ def extract_citations_smart(text: str) -> list[dict[str, Any]]:
                 "claimed_title": None,
                 "claimed_author": author,
                 "claimed_year": year,
-                "raw_context": text[max(0, m.start() - 90) : m.end() + 40].replace("\n", " ").strip(),
+                "raw_context": scan_text[max(0, m.start() - 90) : m.end() + 40].replace("\n", " ").strip(),
             }
         )
 
-    # 5. Inline arXiv IDs
-    for m in ARXIV_REGEX.finditer(text):
+    # 6. Inline arXiv IDs (note: supports both arXiv:2103.00020 and arXiv:cs/0101001 if needed)
+    for m in ARXIV_REGEX.finditer(scan_text):
         ax = f"arXiv:{m.group(1)}"
-        author, year = _extract_prose_context(text, m.start())
+        author, year = _extract_prose_context(scan_text, m.start())
         _add(
             {
                 "source_label": ax,
@@ -289,7 +464,7 @@ def extract_citations_smart(text: str) -> list[dict[str, Any]]:
                 "claimed_title": None,
                 "claimed_author": author,
                 "claimed_year": year,
-                "raw_context": text[max(0, m.start() - 90) : m.end() + 40].replace("\n", " ").strip(),
+                "raw_context": scan_text[max(0, m.start() - 90) : m.end() + 40].replace("\n", " ").strip(),
             }
         )
 

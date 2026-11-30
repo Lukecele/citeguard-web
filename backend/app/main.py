@@ -29,7 +29,7 @@ from .billing import (
 from .cache import get_cache
 from .config import get_settings
 from .exporter import generate_clean_bibtex, generate_pdf_certificate
-from .extractor import extract_text_from_upload
+from .extractor import extract_text_from_uploads
 from .store import get_store
 
 _ACCOUNT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
@@ -158,6 +158,7 @@ def get_account_profile(
 async def create_audit(
     request: Request,
     file: UploadFile | None = File(default=None),
+    files: list[UploadFile] | None = File(default=None),
     text: str | None = Form(default=None),
     authorization: str | None = Header(default=None),
     x_citeguard_account: str | None = Header(default=None),
@@ -165,27 +166,42 @@ async def create_audit(
     _enforce_rate_limit(request)
     account_id = _resolve_account_id(authorization, x_citeguard_account)
 
+    incoming: list[UploadFile] = []
+    if files:
+        incoming.extend(f for f in files if f and f.filename)
     if file is not None and file.filename:
-        raw = await file.read()
+        incoming.append(file)
+
+    if incoming:
         max_bytes = settings.max_upload_mb * 1024 * 1024
-        if len(raw) > max_bytes:
-            raise HTTPException(
-                status_code=413,
-                detail=f"File exceeds {settings.max_upload_mb} MB limit.",
-            )
-        if not raw:
-            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+        loaded: list[tuple[str, bytes]] = []
+        total_size = 0
+        for uf in incoming[:10]:
+            raw = await uf.read()
+            total_size += len(raw)
+            if total_size > max_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Uploaded files exceed {settings.max_upload_mb} MB combined limit.",
+                )
+            if not raw:
+                raise HTTPException(status_code=400, detail=f"Uploaded file '{uf.filename}' is empty.")
+            loaded.append((uf.filename or "document.txt", raw))
         try:
-            extracted_text, fmt = extract_text_from_upload(file.filename, raw)
+            extracted_text, filename, fmt = extract_text_from_uploads(loaded)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        filename = file.filename
+        if text and text.strip():
+            extracted_text = f"{extracted_text}\n{text.strip()}"
     elif text and text.strip():
         extracted_text = text.strip()
         filename = "pasted-manuscript.txt"
         fmt = "text"
     else:
-        raise HTTPException(status_code=400, detail="Upload a PDF/DOCX/LaTeX/BibTeX file or paste manuscript text.")
+        raise HTTPException(
+            status_code=400,
+            detail="Upload a PDF, DOCX, LaTeX (.tex/.bib/.zip), or Markdown file, or paste manuscript text.",
+        )
 
     return run_document_audit(
         text=extracted_text,

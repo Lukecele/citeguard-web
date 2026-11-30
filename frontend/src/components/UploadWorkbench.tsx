@@ -14,11 +14,11 @@ import {
 interface UploadWorkbenchProps {
   loading: boolean;
   freeLimit: number;
-  onRunAudit: (file: File | null, text: string) => Promise<void>;
+  onRunAudit: (files: File[], text: string) => Promise<void>;
   onRunDemo: () => Promise<void>;
 }
 
-const ACCEPTED = ".pdf,.docx,.tex,.bib,.md,.txt";
+const ACCEPTED = ".pdf,.docx,.tex,.bib,.md,.txt,.zip";
 
 export default function UploadWorkbench({
   loading,
@@ -27,19 +27,24 @@ export default function UploadWorkbench({
   onRunDemo,
 }: UploadWorkbenchProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [pastedText, setPastedText] = useState("");
   const [isDragging, setIsDragging] = useState(false);
 
   const handleFiles = (files: FileList | null) => {
     if (!files || files.length === 0) return;
-    setSelectedFile(files[0]);
+    setSelectedFiles(Array.from(files).slice(0, 10));
+  };
+
+  const removeFile = (idx: number) => {
+    setSelectedFiles((prev) => prev.filter((_, i) => i !== idx));
+    if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (loading || (!selectedFile && !pastedText.trim())) return;
-    await onRunAudit(selectedFile, pastedText);
+    if (loading || (selectedFiles.length === 0 && !pastedText.trim())) return;
+    await onRunAudit(selectedFiles, pastedText);
   };
 
   return (
@@ -67,7 +72,7 @@ export default function UploadWorkbench({
         className={`group cursor-pointer rounded-2xl border-2 border-dashed p-7 text-center transition-all ${
           isDragging
             ? "border-emerald-500 bg-emerald-50/60 shadow-sm"
-            : selectedFile
+            : selectedFiles.length > 0
               ? "border-emerald-400 bg-emerald-50/40"
               : "border-slate-300 bg-slate-50/70 hover:border-slate-400 hover:bg-white"
         }`}
@@ -75,35 +80,42 @@ export default function UploadWorkbench({
         <input
           ref={fileInputRef}
           type="file"
+          multiple
           accept={ACCEPTED}
           className="hidden"
           onChange={(e) => handleFiles(e.target.files)}
         />
 
-        {selectedFile ? (
-          <div className="flex flex-col items-center gap-2">
+        {selectedFiles.length > 0 ? (
+          <div className="flex flex-col items-center gap-2.5">
             <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700">
               <FileText className="h-6 w-6" />
             </div>
-            <div className="flex items-center gap-2">
-              <span className="font-semibold text-slate-900">{selectedFile.name}</span>
-              <span className="rounded-md bg-slate-200 px-2 py-0.5 text-xs font-mono text-slate-700">
-                {(selectedFile.size / 1024).toFixed(1)} KB
-              </span>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setSelectedFile(null);
-                  if (fileInputRef.current) fileInputRef.current.value = "";
-                }}
-                aria-label="Remove selected file"
-                className="rounded-full p-1 text-slate-500 hover:bg-slate-200 hover:text-slate-900"
-              >
-                <X className="h-4 w-4" />
-              </button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {selectedFiles.map((f, idx) => (
+                <div
+                  key={`${f.name}-${idx}`}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-2.5 py-1 text-xs shadow-2xs"
+                >
+                  <span className="font-semibold text-slate-900">{f.name}</span>
+                  <span className="font-mono text-slate-500">{(f.size / 1024).toFixed(1)} KB</span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      removeFile(idx);
+                    }}
+                    aria-label={`Remove ${f.name}`}
+                    className="rounded-full p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-900"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
             </div>
-            <p className="text-xs text-slate-500">Ready for forensic verification</p>
+            <p className="text-xs text-slate-500">
+              Ready for forensic verification ({selectedFiles.length} file{selectedFiles.length > 1 ? "s" : ""})
+            </p>
           </div>
         ) : (
           <div className="flex flex-col items-center gap-2">
@@ -111,17 +123,17 @@ export default function UploadWorkbench({
               <UploadCloud className="h-6 w-6" />
             </div>
             <p className="text-sm font-semibold text-slate-900">
-              Drop manuscript here, or{" "}
+              Drop manuscript or LaTeX + BibTeX files here, or{" "}
               <span className="text-emerald-700 underline decoration-emerald-400 underline-offset-4">
-                browse file
+                browse files
               </span>
             </p>
             <p className="text-xs text-slate-500">
               Supports <span className="font-mono">.pdf</span>,{" "}
               <span className="font-mono">.docx</span>,{" "}
-              <span className="font-mono">.tex</span>,{" "}
-              <span className="font-mono">.bib</span>,{" "}
-              <span className="font-mono">.md</span> · Free audit for first {freeLimit} citations
+              <span className="font-mono">.tex + .bib</span>,{" "}
+              <span className="font-mono">.zip</span> (Overleaf),{" "}
+              <span className="font-mono">.md</span> · Free preview for first {freeLimit} citations
             </p>
           </div>
         )}
@@ -136,7 +148,7 @@ export default function UploadWorkbench({
           rows={4}
           value={pastedText}
           onChange={(e) => setPastedText(e.target.value)}
-          placeholder="Paste DOIs (e.g. 10.1038/s41586-021-03819-2), PMID:34265844, arXiv:1706.03762, @article{...} BibTeX blocks, or prose like 'Einstein et al. (2025) https://doi.org/...'"
+          placeholder="Paste DOIs (e.g. 10.1038/s41586-021-03819-2), PMID:34265844, arXiv:1706.03762, @article{...} BibTeX blocks, \bibitem{...}, or prose like 'Einstein et al. (2025) https://doi.org/...'"
           className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/10"
         />
       </div>
@@ -154,7 +166,7 @@ export default function UploadWorkbench({
 
         <button
           type="submit"
-          disabled={loading || (!selectedFile && !pastedText.trim())}
+          disabled={loading || (selectedFiles.length === 0 && !pastedText.trim())}
           className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-6 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-300"
         >
           {loading ? (

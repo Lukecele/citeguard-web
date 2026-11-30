@@ -131,11 +131,11 @@ export default function HomePage() {
     }
   }, [refreshState]);
 
-  const handleRunAudit = async (file: File | null, text: string) => {
+  const handleRunAudit = async (files: File[], text: string) => {
     setLoadingAudit(true);
     setBanner(null);
     try {
-      const report = await runAuditUpload(file, text);
+      const report = await runAuditUpload(files, text);
       setCurrentAudit(report);
       void refreshState();
     } catch (err) {
@@ -304,8 +304,8 @@ export default function HomePage() {
           <p className="mx-auto mt-3 max-w-2xl text-sm text-slate-600 sm:text-base">
             Drop your <span className="font-mono font-semibold text-slate-800">.pdf</span>,{" "}
             <span className="font-mono font-semibold text-slate-800">.docx</span>,{" "}
-            <span className="font-mono font-semibold text-slate-800">.tex</span>, or{" "}
-            <span className="font-mono font-semibold text-slate-800">.bib</span> manuscript.
+            <span className="font-mono font-semibold text-slate-800">.tex + .bib</span>, or{" "}
+            <span className="font-mono font-semibold text-slate-800">.zip</span> (Overleaf) manuscript.
             CiteGuard flags broken DOIs, mismatched authors/titles/years, and retracted papers in seconds.
           </p>
         </div>

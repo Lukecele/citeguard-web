@@ -341,3 +341,73 @@ def test_access_key_generation_and_cross_device_restore():
     assert bad.status_code == 404
 
 
+def test_pdf_links_docx_footnotes_latex_bibitem_and_overleaf_zip():
+    import zipfile
+    from app.extractor import extract_text_from_uploads
+
+    # 1. PDF with hidden URI link annotation where visible text only says "[1]"
+    pdf = pymupdf.open()
+    pg = pdf.new_page()
+    pg.insert_text((72, 72), "See AlphaFold [1] and References below.\nReferences\nJumper, J. Nature 2021.\nHighly accurate protein structure prediction.\n596:583-589.")
+    pg.insert_link({
+        "kind": pymupdf.LINK_URI,
+        "from": pymupdf.Rect(70, 60, 140, 82),
+        "uri": "https://doi.org/10.1038%2Fs41586-021-03819-2",
+    })
+    pdf_txt, pfmt = extract_text_from_uploads([("manuscript.pdf", pdf.tobytes())])[0], extract_text_from_uploads([("manuscript.pdf", pdf.tobytes())])[2]
+    assert pfmt == "pdf"
+    assert "10.1038/s41586-021-03819-2" in pdf_txt
+
+    # 2. DOCX with citation inside word/footnotes.xml
+    d = docx.Document()
+    d.add_paragraph("Body referencing footnote.")
+    bio = io.BytesIO()
+    d.save(bio)
+    zbio = io.BytesIO()
+    with zipfile.ZipFile(bio, "r") as zin, zipfile.ZipFile(zbio, "w") as zout:
+        for item in zin.infolist():
+            zout.writestr(item, zin.read(item.filename))
+        zout.writestr(
+            "word/footnotes.xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            '<w:footnote w:id="1"><w:p><w:r><w:t>Vaswani et al. (2017) arXiv:1706.03762</w:t></w:r></w:p></w:footnote>'
+            "</w:footnotes>",
+        )
+    doc_txt, _, dfmt = extract_text_from_uploads([("notes.docx", zbio.getvalue())])
+    assert dfmt == "docx" and "arXiv:1706.03762" in doc_txt
+    doc_cites = extract_citations_smart(doc_txt)
+    assert any(c["identifier"] == "arXiv:1706.03762" for c in doc_cites)
+
+    # 3. Overleaf .zip with main.tex (\bibitem + \_ escaped DOI + orphan \cite) & references.bib
+    ozip = io.BytesIO()
+    with zipfile.ZipFile(ozip, "w") as zf:
+        zf.writestr(
+            "main.tex",
+            r"""
+            As shown in \cite{alphafold2021, nonexistent_key2026}.
+            \begin{thebibliography}{9}
+            \bibitem{legacy_tex} Jumper, J. \emph{AlphaFold}. Nature 2021. doi:10.1002/1465\_1858
+            \end{thebibliography}
+            """,
+        )
+        zf.writestr(
+            "references.bib",
+            "@article{alphafold2021,\n  author={Jumper, John},\n  title={AlphaFold},\n  year={2021},\n  doi={10.1038/s41586-021-03819-2}\n}",
+        )
+    zip_txt, _, zfmt = extract_text_from_uploads([("overleaf.zip", ozip.getvalue())])
+    assert zfmt == "zip"
+    zip_cites = extract_citations_smart(zip_txt)
+    ids = {c["identifier"] for c in zip_cites}
+    assert "10.1038/s41586-021-03819-2" in ids
+    assert "10.1002/1465_1858" in ids
+    assert "MISSING_BIBTEX_KEY:nonexistent_key2026" in ids
+
+    # Check end-to-end auditor flags orphan LaTeX key instantaneously without Crossref hit
+    from app.auditor import verify_item_cached
+    orphan_res = verify_item_cached(next(c for c in zip_cites if c["identifier"].startswith("MISSING_BIBTEX_KEY:")))
+    assert orphan_res["verdict"] == "FABRICATED_OR_UNRESOLVED"
+    assert "missing from your uploaded .bib" in orphan_res["issues"][0]
+
+
+

@@ -55,6 +55,21 @@ def _cache_key(item: dict[str, Any]) -> str:
 
 def verify_item_cached(item: dict[str, Any], cache: CacheService | None = None) -> dict[str, Any]:
     """Verify a single extracted citation item, backed by Upstash/memory TTL cache."""
+    if str(item.get("identifier", "")).startswith("MISSING_BIBTEX_KEY:"):
+        missing_key = item["identifier"].split(":", 1)[1]
+        return {
+            "verified": False,
+            "verdict": "FABRICATED_OR_UNRESOLVED",
+            "identifier_type": "latex_key",
+            "query": f"\\cite{{{missing_key}}}",
+            "source_label": item.get("source_label"),
+            "raw_context": item.get("raw_context"),
+            "issues": [
+                f"Orphan LaTeX citation key '\\cite{{{missing_key}}}' is missing from your uploaded .bib / bibliography."
+            ],
+            "cached": False,
+        }
+
     c = cache or get_cache()
     key = _cache_key(item)
     cached = c.get_json(key)
