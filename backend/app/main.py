@@ -127,7 +127,7 @@ def _enforce_rate_limit(request: Request) -> None:
         )
 
 
-@app.get("/api/health")
+@app.api_route("/api/health", methods=["GET", "HEAD"])
 def health() -> dict[str, Any]:
     return {
         "status": "ok",

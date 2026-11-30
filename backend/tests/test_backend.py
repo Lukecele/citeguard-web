@@ -584,4 +584,14 @@ def test_security_redactions_checkout_guards_and_zero_citation_document():
     assert any(it["identifier"] == "10.1038/s41586-021-03819-2" for it in numbered_ref)
 
 
+def test_health_supports_get_and_head():
+    """Health endpoint returns 200 for both GET and HEAD uptime probes."""
+    client = TestClient(app)
+    get_res = client.get("/api/health")
+    assert get_res.status_code == 200
+    assert get_res.json()["status"] == "ok"
+    head_res = client.head("/api/health")
+    assert head_res.status_code == 200
+
+
 
