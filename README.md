@@ -2,7 +2,7 @@
 
 [![Live Web App](https://img.shields.io/badge/Live_App-lucacelebrano.me%2Fciteguard-10b981?logo=googlechrome&logoColor=white)](https://lucacelebrano.me/citeguard/)
 [![GitHub Release](https://img.shields.io/github/v/release/Lukecele/citeguard-web?color=059669&label=Release)](https://github.com/Lukecele/citeguard-web/releases)
-[![Powered by citeguard-mcp](https://img.shields.io/badge/Core-citeguard--mcp_v0.1.5-0284c7?logo=pypi&logoColor=white)](https://github.com/Lukecele/citeguard-mcp)
+[![Powered by citeguard-mcp](https://img.shields.io/badge/Core-citeguard--mcp_v0.1.6-0284c7?logo=pypi&logoColor=white)](https://github.com/Lukecele/citeguard-mcp)
 [![PyPI](https://img.shields.io/pypi/v/citeguard-mcp?label=citeguard-mcp)](https://pypi.org/project/citeguard-mcp/)
 
 **Live Production Status (`v1.0.0`)** — Forensic scientific citation integrity SaaS built on [`citeguard-mcp`](https://github.com/Lukecele/citeguard-mcp).
@@ -13,7 +13,7 @@ Upload a manuscript (`.pdf` single/two-column papers & conference **slides**, `.
 
 - **Live Web App:** [`https://lucacelebrano.me/citeguard/`](https://lucacelebrano.me/citeguard/) (Next.js 15 static export, GA4/GTM telemetry, `1200×630` OpenGraph card, `/terms/`, `/privacy/`, `/refunds/`)
 - **Live API:** `https://citeguard-web-api.onrender.com` (Render Docker via `render.yaml`)
-- **Upstream Open-Source Engine:** [`Lukecele/citeguard-mcp`](https://github.com/Lukecele/citeguard-mcp) (`v0.1.5` · `uvx citeguard-mcp`)
+- **Upstream Open-Source Engine:** [`Lukecele/citeguard-mcp`](https://github.com/Lukecele/citeguard-mcp) (`v0.1.6` · `uvx citeguard-mcp`)
 - **Frontend:** Next.js 15 + React 19 + Tailwind CSS v4 (`output: "export"`), cold-start wake-up polling & retries, Single Citation Inspector, Literature Search, cross-device `cgk_...` Access Key & Stripe Customer Portal management.
 - **Backend (`12` verified tests):** Python 3.13 + FastAPI wrapping `citeguard_mcp.verifier` with two-column native PDF order & wrapped-DOI guard + URI link extraction (`pymupdf`), presentation slide shorthand parsing (`Rif.: Author et al., Journal Year`), Word `.docx` hyperlink/table/footnote/endnote parsing (`python-docx`), Overleaf `.zip` & multi-file `.tex + .bib` assembly (`\newblock`, `CoRR abs/`), OpenAlex + Crossref multi-candidate fallback, Clean `.bib` export, and vector **Citation Integrity Certificate PDF** generation (`pymupdf.Story`).
 - **Cache, Rate Limiter & Serverless Store:** **Upstash Redis REST API** (250 MB storage, 500k commands/month, 10 GB bandwidth), anti-spoof proxy-IP rate limiting, strict public-response redaction (`account_id` / `access_key_hash` stripped), and local SQLite fallback for development.
