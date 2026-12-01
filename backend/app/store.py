@@ -158,6 +158,7 @@ class AuditStore:
         stripe_customer_id: str | None = None,
         stripe_subscription_id: str | None = None,
         email: str | None = None,
+        issue_access_key: bool = False,
     ) -> dict[str, Any]:
         acct = self.get_or_create_account(account_id, email=email)
         if tier:
@@ -172,7 +173,13 @@ class AuditStore:
             acct["stripe_subscription_id"] = stripe_subscription_id
         if email:
             acct["email"] = email
-        if (acct.get("tier") == "pro" or int(acct.get("single_pass_credits", 0)) > 0 or acct.get("stripe_customer_id")) and not acct.get("access_key"):
+        should_issue = (
+            issue_access_key
+            or acct.get("tier") == "pro"
+            or int(acct.get("single_pass_credits", 0)) > 0
+            or bool(acct.get("stripe_customer_id"))
+        )
+        if should_issue and not acct.get("access_key"):
             token = f"cgk_{secrets.token_urlsafe(18)}"
             acct["access_key"] = token
             acct["access_key_hash"] = hashlib.sha256(token.encode("utf-8")).hexdigest()

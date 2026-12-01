@@ -87,6 +87,9 @@ def create_checkout_session(
     }
     if is_pro:
         params["subscription_data"] = {"metadata": {"account_id": account_id}}
+    else:
+        # Ensure one-time Single Paper Pass buyers always receive a Stripe Customer ID for receipts & Billing Portal
+        params["customer_creation"] = "always"
     if email:
         params["customer_email"] = email
 
@@ -124,10 +127,15 @@ def _apply_entitlement(
         if audit_id:
             unlocked_audit = unlock_existing_audit(audit_id, unlock_source="pro", store=store)
     else:
+        store.update_account(
+            account_id,
+            add_credits=0 if audit_id else 1,
+            stripe_customer_id=customer_id,
+            email=email,
+            issue_access_key=True,
+        )
         if audit_id:
             unlocked_audit = unlock_existing_audit(audit_id, unlock_source="single_pass", store=store)
-        else:
-            store.update_account(account_id, add_credits=1, stripe_customer_id=customer_id, email=email)
     return unlocked_audit
 
 
@@ -338,8 +346,26 @@ def restore_from_stripe_session(
     if not acct_id:
         raise HTTPException(status_code=404, detail="No CiteGuard account linked to that session.")
 
-    acct = s.get_or_create_account(acct_id, email=cust_email)
-    # Backfill access_key if older paid record lacked one
-    if not acct.get("access_key"):
-        acct = s.update_account(acct_id, email=cust_email, stripe_customer_id=sess.get("customer"))
+    # Idempotently reconcile entitlement if neither webhook nor confirm-session completed earlier
+    plan = meta.get("plan") or ("pro_monthly" if sess.get("mode") == "subscription" else "single_pass")
+    audit_id = meta.get("audit_id") or None
+    clean_sess_id = session_id.strip()
+    if s.mark_stripe_event_processed(f"session_confirm:{clean_sess_id}", "checkout.session.restore"):
+        _apply_entitlement(
+            account_id=acct_id,
+            plan=plan,
+            audit_id=audit_id,
+            customer_id=sess.get("customer"),
+            subscription_id=sess.get("subscription"),
+            email=cust_email,
+            store=s,
+        )
+        s.save_checkout_session(clean_sess_id, account_id=acct_id, audit_id=audit_id, plan=plan, status="completed")
+
+    acct = s.update_account(
+        acct_id,
+        email=cust_email,
+        stripe_customer_id=sess.get("customer"),
+        issue_access_key=True,
+    )
     return acct

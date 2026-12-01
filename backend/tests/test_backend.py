@@ -654,5 +654,114 @@ def test_vancouver_apa_format_parity_bare_id_flag_and_incomplete_preview():
     assert "Brain organoids in neurodevelopment" == apa_items[0]["claimed_title"]
 
 
+def test_single_pass_customer_creation_access_key_and_receipt_reconcile():
+    """Single Paper Pass (€7) sets customer_creation=always, issues cgk_ Access Key, and reconciles on receipt restore."""
+    from types import SimpleNamespace
+    from app.billing import confirm_checkout_session, create_checkout_session, restore_from_stripe_session
+    from app.store import get_store
+
+    store = get_store()
+    with patch("app.auditor.verify_citation", side_effect=_make_fake_verify):
+        client = TestClient(app)
+        resp = client.post(
+            "/api/audit",
+            data={"text": "1. DOI: 10.1038/s41586-021-03819-2\n2. DOI: 10.1038/s41586-021-03819-3\n3. DOI: 10.1038/s41586-021-03819-4\n4. DOI: 10.1038/s41586-021-03819-5"},
+            headers={"X-CiteGuard-Account": "pass_buyer_test_01"},
+        )
+    assert resp.status_code == 200
+    audit_id = resp.json()["audit_id"]
+
+    live_settings = Settings(
+        **{
+            **Settings(
+                env="production",
+                app_url="https://lucacelebrano.me/citeguard",
+                api_url="https://citeguard-web-api.onrender.com",
+                cors_origins=["https://lucacelebrano.me"],
+                max_upload_mb=15,
+                free_citation_limit=3,
+                rate_limit_per_min=30,
+                storage_backend="sqlite",
+                local_db_path=str(Path(_TMP_DIR) / "test.db"),
+                upstash_redis_rest_url="",
+                upstash_redis_rest_token="",
+                stripe_secret_key="sk_test_mocked",
+                stripe_webhook_secret="whsec_mocked",
+                stripe_price_single_pass="price_123",
+                stripe_price_pro_monthly="price_456",
+                stripe_single_pass_eur_cents=700,
+                stripe_pro_monthly_eur_cents=1500,
+                supabase_url="",
+                supabase_jwt_secret="",
+            ).__dict__
+        }
+    )
+
+    captured_params = {}
+
+    def fake_create(**kwargs):
+        captured_params.update(kwargs)
+        return {"id": "cs_live_mock_pass_01", "url": "https://checkout.stripe.com/pay/mock"}
+
+    fake_paid_session = {
+        "id": "cs_live_mock_pass_01",
+        "mode": "payment",
+        "payment_status": "paid",
+        "customer": "cus_pass_buyer_01",
+        "subscription": None,
+        "client_reference_id": "pass_buyer_test_01",
+        "customer_details": {"email": "buyer@example.edu"},
+        "metadata": {"account_id": "pass_buyer_test_01", "audit_id": audit_id, "plan": "single_pass"},
+    }
+
+    with patch("stripe.checkout.Session.create", side_effect=fake_create):
+        chk = create_checkout_session(
+            plan="single_pass",
+            account_id="pass_buyer_test_01",
+            audit_id=audit_id,
+            settings=live_settings,
+            store=store,
+        )
+    assert captured_params.get("customer_creation") == "always"
+    assert chk["session_id"] == "cs_live_mock_pass_01"
+
+    # Simulate direct confirm on return -> audit unlocks AND Access Key + customer_id + email are issued
+    with patch("app.auditor.verify_citation", side_effect=_make_fake_verify), patch(
+        "stripe.checkout.Session.retrieve", return_value=fake_paid_session
+    ):
+        conf = confirm_checkout_session(
+            session_id="cs_live_mock_pass_01",
+            account_id="pass_buyer_test_01",
+            settings=live_settings,
+            store=store,
+        )
+    assert conf["audit"]["exports_unlocked"] is True
+    assert conf["audit"]["verification_hash"].startswith("CG-")
+    assert conf["account"]["stripe_customer_id"] == "cus_pass_buyer_01"
+    assert conf["account"]["email"] == "buyer@example.edu"
+    assert (conf["account"].get("access_key") or "").startswith("cgk_")
+
+    # Also ensure restore_from_stripe_session reconciles an unconfirmed session cleanly
+    fake_unconfirmed = {
+        "id": "cs_live_mock_pro_reconcile",
+        "mode": "subscription",
+        "payment_status": "paid",
+        "customer": "cus_pro_reconcile_01",
+        "subscription": "sub_pro_01",
+        "client_reference_id": "reconcile_user_01",
+        "customer_details": {"email": "pi@example.edu"},
+        "metadata": {"account_id": "reconcile_user_01", "audit_id": "", "plan": "pro_monthly"},
+    }
+    with patch("stripe.checkout.Session.retrieve", return_value=fake_unconfirmed):
+        restored_acct = restore_from_stripe_session(
+            session_id="cs_live_mock_pro_reconcile",
+            email="pi@example.edu",
+            settings=live_settings,
+            store=store,
+        )
+    assert restored_acct["tier"] == "pro"
+    assert (restored_acct.get("access_key") or "").startswith("cgk_")
+
+
 
 

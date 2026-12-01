@@ -8,23 +8,42 @@ import type {
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const STORAGE_ACCOUNT_KEY = "citeguard_account_id_v1";
+let memoryAccountId: string | null = null;
 
 export function getOrCreateAccountId(): string {
   if (typeof window === "undefined") {
     return "guest_ssr000";
   }
-  const existing = window.localStorage.getItem(STORAGE_ACCOUNT_KEY);
-  if (existing && /^[A-Za-z0-9_-]{6,64}$/.test(existing)) {
-    return existing;
+  try {
+    const existing = window.localStorage.getItem(STORAGE_ACCOUNT_KEY);
+    if (existing && /^[A-Za-z0-9_-]{6,64}$/.test(existing)) {
+      memoryAccountId = existing;
+      return existing;
+    }
+  } catch {
+    if (memoryAccountId) return memoryAccountId;
+  }
+  if (memoryAccountId) {
+    return memoryAccountId;
   }
   const generated = `guest_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`;
-  window.localStorage.setItem(STORAGE_ACCOUNT_KEY, generated);
+  memoryAccountId = generated;
+  try {
+    window.localStorage.setItem(STORAGE_ACCOUNT_KEY, generated);
+  } catch {
+    // Fallback to in-memory account ID when storage is blocked
+  }
   return generated;
 }
 
 export function setStoredAccountId(accountId: string): void {
   if (typeof window !== "undefined" && /^[A-Za-z0-9_-]{6,64}$/.test(accountId)) {
-    window.localStorage.setItem(STORAGE_ACCOUNT_KEY, accountId);
+    memoryAccountId = accountId;
+    try {
+      window.localStorage.setItem(STORAGE_ACCOUNT_KEY, accountId);
+    } catch {
+      // Ignore storage quota/security errors in restricted browsers
+    }
   }
 }
 
@@ -139,11 +158,15 @@ export async function createCheckout(payload: {
   email?: string;
 }): Promise<{ mode: string; session_id: string; checkout_url: string }> {
   try {
-    return await apiFetch("/api/billing/checkout", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+    return await apiFetch(
+      "/api/billing/checkout",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+      { retries: 10, retryDelayMs: 5000 }
+    );
   } catch (err) {
     if (err instanceof TypeError) {
       throw new Error("Could not reach the payment server while waking up. Please retry in a few seconds.");
@@ -158,15 +181,66 @@ export async function confirmCheckoutSession(sessionId: string): Promise<{
   audit?: AuditReportData | null;
   account: AccountInfo;
 }> {
-  return apiFetch("/api/billing/confirm-session", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ session_id: sessionId }),
-  });
+  return apiFetch(
+    "/api/billing/confirm-session",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: sessionId }),
+    },
+    { retries: 10, retryDelayMs: 5000 }
+  );
 }
 
 export function getExportUrl(auditId: string, kind: "bibtex" | "pdf" | "json"): string {
   return `${API_BASE}/api/audit/${encodeURIComponent(auditId)}/export/${kind}`;
+}
+
+export async function downloadExportFile(auditId: string, kind: "bibtex" | "pdf"): Promise<void> {
+  const url = getExportUrl(auditId, kind);
+  const retries = 10;
+  const retryDelayMs = 5000;
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const resp = await fetch(url, {
+        headers: { "X-CiteGuard-Account": getOrCreateAccountId() },
+      });
+      if (resp.status >= 502 && resp.status <= 504 && attempt < retries) {
+        await sleep(retryDelayMs);
+        continue;
+      }
+      if (!resp.ok) {
+        let detail = `Export failed (${resp.status})`;
+        try {
+          const errBody = await resp.json();
+          if (errBody?.detail) detail = String(errBody.detail);
+        } catch {
+          // keep status fallback
+        }
+        throw new Error(detail);
+      }
+      const blob = await resp.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = objUrl;
+      a.download = kind === "bibtex" ? `${auditId}_verified.bib` : `${auditId}_certificate.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+      return;
+    } catch (err) {
+      lastError = err;
+      if (err instanceof TypeError && attempt < retries) {
+        await sleep(retryDelayMs);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("Download failed.");
 }
 
 export async function searchVerifiedLiterature(

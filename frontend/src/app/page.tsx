@@ -105,19 +105,21 @@ export default function HomePage() {
     };
   }, [refreshState]);
 
-  // Handle Stripe or local sandbox Checkout redirects safely without SSR searchParams issues
+  // Handle Stripe or local sandbox Checkout redirects safely without losing session_id before confirmation
   useEffect(() => {
+    const PENDING_SESSION_KEY = "citeguard_pending_checkout_session";
     const params = new URLSearchParams(window.location.search);
     const checkoutState = params.get("checkout");
-    const sessionId = params.get("session_id");
+    let sessionId = params.get("session_id");
     const auditId = params.get("audit_id");
 
-    if (!checkoutState) return;
-
-    const cleanUrl = window.location.pathname;
-    window.history.replaceState({}, "", cleanUrl);
-
     if (checkoutState === "cancelled") {
+      try {
+        window.sessionStorage.removeItem(PENDING_SESSION_KEY);
+      } catch {
+        // ignore
+      }
+      window.history.replaceState({}, "", window.location.pathname);
       setBanner({ kind: "info", text: "Checkout cancelled. No charges were made." });
       if (auditId) {
         void fetchAuditById(auditId).then(setCurrentAudit).catch(() => {});
@@ -126,29 +128,54 @@ export default function HomePage() {
     }
 
     if ((checkoutState === "success" || checkoutState === "demo_confirm") && sessionId) {
-      setBanner({ kind: "info", text: "Verifying payment & unlocking your full citation audit..." });
-      void confirmCheckoutSession(sessionId)
-        .then((res) => {
-          setAccount(res.account);
-          if (res.audit) {
-            setCurrentAudit(res.audit);
-          }
-          setBanner({
-            kind: "success",
-            text:
-              res.plan === "pro_monthly"
-                ? "CiteGuard Pro is now active! Unlimited manuscript audits and exports unlocked."
-                : "Payment verified! All citations and Clean .bib / PDF Certificate exports are unlocked.",
-          });
-          void refreshState();
-        })
-        .catch((err) => {
-          setBanner({
-            kind: "error",
-            text: err instanceof Error ? err.message : "Could not confirm checkout session.",
-          });
-        });
+      try {
+        window.sessionStorage.setItem(PENDING_SESSION_KEY, sessionId);
+      } catch {
+        // ignore
+      }
+    } else if (!checkoutState) {
+      try {
+        sessionId = window.sessionStorage.getItem(PENDING_SESSION_KEY);
+      } catch {
+        sessionId = null;
+      }
+      if (!sessionId) return;
+    } else {
+      return;
     }
+
+    setBanner({ kind: "info", text: "Verifying payment & unlocking your full citation audit..." });
+    void confirmCheckoutSession(sessionId)
+      .then((res) => {
+        try {
+          window.sessionStorage.removeItem(PENDING_SESSION_KEY);
+        } catch {
+          // ignore
+        }
+        window.history.replaceState({}, "", window.location.pathname);
+        setAccount(res.account);
+        if (res.audit) {
+          setCurrentAudit(res.audit);
+        }
+        setBanner({
+          kind: "success",
+          text:
+            res.plan === "pro_monthly"
+              ? "CiteGuard Pro is now active! Unlimited manuscript audits and exports unlocked."
+              : res.audit
+                ? "Payment verified! All citations and Clean .bib / PDF Certificate exports are unlocked."
+                : "Payment verified! 1 Single Paper Pass credit added — paste or upload a paper below and click 'Use 1 Pass Credit'.",
+        });
+        void refreshState();
+      })
+      .catch((err) => {
+        setBanner({
+          kind: "error",
+          text:
+            (err instanceof Error ? err.message : "Could not confirm checkout session.") +
+            " Your Stripe payment can also be synced anytime via Account -> Stripe Receipt.",
+        });
+      });
   }, [refreshState]);
 
   const trackEvent = (name: string, params: Record<string, string | number>) => {

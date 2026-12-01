@@ -18,7 +18,7 @@ export default function PricingSection({
       <div className="mb-8 text-center">
         <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-700">
           <CreditCard className="h-3.5 w-3.5 text-emerald-600" />
-          Simple Transparent Pricing · Stripe Checkout (Cards, SEPA, Apple Pay, Google Pay)
+          Simple Transparent Pricing · Stripe Checkout (Cards, Apple Pay, Google Pay, Link)
         </span>
         <h2 className="mt-3 text-3xl font-extrabold tracking-tight text-slate-900">
           Start free, pay only when submitting a full paper

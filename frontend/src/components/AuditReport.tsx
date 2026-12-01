@@ -9,11 +9,12 @@ import {
   Download,
   ExternalLink,
   FileCode2,
+  Loader2,
   Lock,
   ShieldAlert,
   Sparkles,
 } from "lucide-react";
-import { getExportUrl } from "@/lib/api";
+import { downloadExportFile } from "@/lib/api";
 import type { AccountInfo, AuditReportData, Verdict } from "@/lib/types";
 import { getCheckBadges, getResultPresentation, VERDICT_META } from "./verdictMeta";
 
@@ -37,6 +38,21 @@ export default function AuditReport({
   const [filter, setFilter] = useState<FilterKey>("ALL");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copiedJson, setCopiedJson] = useState(false);
+  const [exportLoading, setExportLoading] = useState<"bibtex" | "pdf" | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  const handleDownloadExport = async (kind: "bibtex" | "pdf") => {
+    if (exportLoading) return;
+    setExportLoading(kind);
+    setExportError(null);
+    try {
+      await downloadExportFile(audit.audit_id, kind);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : "Download failed.");
+    } finally {
+      setExportLoading(null);
+    }
+  };
 
   const filteredResults = useMemo(() => {
     if (filter === "ALL") return audit.results;
@@ -119,45 +135,62 @@ export default function AuditReport({
           <div className="flex flex-wrap items-center gap-2">
             {audit.total_citations > 0 && (canExport ? (
               <>
-                <a
-                  href={getExportUrl(audit.audit_id, "bibtex")}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                <button
+                  type="button"
+                  onClick={() => handleDownloadExport("bibtex")}
+                  disabled={exportLoading !== null}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60"
                 >
-                  <FileCode2 className="h-4 w-4 text-emerald-700" />
-                  Download Clean .bib
-                </a>
-                <a
-                  href={getExportUrl(audit.audit_id, "pdf")}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                  {exportLoading === "bibtex" ? (
+                    <Loader2 className="h-4 w-4 animate-spin text-emerald-700" />
+                  ) : (
+                    <FileCode2 className="h-4 w-4 text-emerald-700" />
+                  )}
+                  {exportLoading === "bibtex" ? "Preparing .bib..." : "Download Clean .bib"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadExport("pdf")}
+                  disabled={exportLoading !== null}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
                 >
-                  <Award className="h-4 w-4 text-emerald-400" />
-                  Certificate .pdf
-                </a>
+                  {exportLoading === "pdf" ? (
+                    <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
+                  ) : (
+                    <Award className="h-4 w-4 text-emerald-400" />
+                  )}
+                  {exportLoading === "pdf" ? "Generating PDF..." : "Certificate .pdf"}
+                </button>
               </>
             ) : (
               <>
-                {account && account.single_pass_credits > 0 && (
+                {account && account.single_pass_credits > 0 ? (
                   <button
                     type="button"
                     onClick={onUnlockCredit}
                     disabled={checkoutLoading !== null}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-60"
                   >
                     <Sparkles className="h-3.5 w-3.5" />
-                    Use 1 Pass Credit
+                    {checkoutLoading === "credit"
+                      ? "Unlocking..."
+                      : `Use 1 Pass Credit (${account.single_pass_credits} left)`}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onUnlockCheckout("single_pass")}
+                    disabled={checkoutLoading !== null}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-60"
+                  >
+                    <Lock className="h-3.5 w-3.5" />
+                    {checkoutLoading === "single_pass"
+                      ? "Redirecting..."
+                      : isIncompletePreview
+                        ? `Unlock ${audit.locked_citations} Unchecked & Exports (€7)`
+                        : "Unlock Clean .bib & PDF Certificate (€7)"}
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => onUnlockCheckout("single_pass")}
-                  disabled={checkoutLoading !== null}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-60"
-                >
-                  <Lock className="h-3.5 w-3.5" />
-                  {isIncompletePreview
-                    ? `Unlock ${audit.locked_citations} Unchecked & Exports (€7)`
-                    : "Unlock Clean .bib & PDF Certificate (€7)"}
-                </button>
               </>
             ))}
 
@@ -175,6 +208,12 @@ export default function AuditReport({
             </button>
           </div>
         </div>
+
+        {exportError && (
+          <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-medium text-red-800">
+            {exportError}
+          </div>
+        )}
 
         {/* Traffic-Light KPI Filter Pills */}
         <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-6">
@@ -427,7 +466,7 @@ export default function AuditReport({
                 <p className="mt-1.5 max-w-2xl text-sm text-slate-300">
                   Free preview checks up to {audit.free_limit} citations per paper. Unlock this complete
                   manuscript with a one-time €7 Single Paper Pass, or go Pro for unlimited papers.
-                  Secure checkout via Stripe (Cards, SEPA, Apple Pay, Google Pay).
+                  Secure checkout via Stripe (Cards, Apple Pay, Google Pay, Link).
                 </p>
               </div>
             </div>
@@ -452,7 +491,7 @@ export default function AuditReport({
             )}
 
             <div className="mt-6 flex flex-wrap items-center gap-3">
-              {account && account.single_pass_credits > 0 && (
+              {account && account.single_pass_credits > 0 ? (
                 <button
                   type="button"
                   onClick={onUnlockCredit}
@@ -460,21 +499,23 @@ export default function AuditReport({
                   className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
                 >
                   <Sparkles className="h-4 w-4" />
-                  Use 1 Pass Credit ({account.single_pass_credits} left)
+                  {checkoutLoading === "credit"
+                    ? "Unlocking Audit..."
+                    : `Use 1 Pass Credit (${account.single_pass_credits} left)`}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onUnlockCheckout("single_pass")}
+                  disabled={checkoutLoading !== null}
+                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-bold text-slate-950 shadow-sm transition hover:bg-emerald-400 disabled:opacity-60"
+                >
+                  <Lock className="h-4 w-4" />
+                  {checkoutLoading === "single_pass"
+                    ? "Opening Checkout..."
+                    : "Unlock This Paper — €7 one-time"}
                 </button>
               )}
-
-              <button
-                type="button"
-                onClick={() => onUnlockCheckout("single_pass")}
-                disabled={checkoutLoading !== null}
-                className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-bold text-slate-950 shadow-sm transition hover:bg-emerald-400 disabled:opacity-60"
-              >
-                <Lock className="h-4 w-4" />
-                {checkoutLoading === "single_pass"
-                  ? "Opening Checkout..."
-                  : "Unlock This Paper — €7 one-time"}
-              </button>
 
               <button
                 type="button"
