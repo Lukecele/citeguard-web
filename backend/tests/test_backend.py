@@ -955,6 +955,26 @@ def test_v019_stripe_rollback_bbl_zip_ownership_and_single_verify():
         assert s2.json()["cached"] is True
         assert mock_single.call_count == 1
 
+    # Also test /api/verify/single on a full APA citation WITHOUT a DOI (hits parse_reference_line + _verify_freetext_reference)
+    with patch("app.auditor._http_get_json_light", return_value={"results": []}), patch(
+        "app.auditor._crossref_get_json",
+        return_value={
+            "message": {
+                "items": [{
+                    "DOI": "10.1038/s41586-021-03819-2",
+                    "title": ["Highly accurate protein structure prediction with AlphaFold"],
+                    "author": [{"family": "Jumper"}],
+                }]
+            }
+        },
+    ), patch("app.auditor.verify_citation", side_effect=_make_fake_verify):
+        s_nodoi = client.post(
+            "/api/verify/single",
+            json={"identifier_or_query": "Jumper, J. et al. (2021). Highly accurate protein structure prediction with AlphaFold. Nature, 596, 583-589."},
+        )
+        assert s_nodoi.status_code == 200
+        assert s_nodoi.json()["verdict"] == "VERIFIED"
+
 
 
 

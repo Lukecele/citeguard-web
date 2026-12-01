@@ -22,6 +22,7 @@ from citeguard_mcp.verifier import (
     _clean_doi,
     _title_similarity,
     author_matches_record,
+    parse_reference_line,
     verify_citation,
 )
 
