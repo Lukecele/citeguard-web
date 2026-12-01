@@ -256,7 +256,7 @@ class AuditStore:
         acct_id = audit["account_id"]
 
         if self.backend == "upstash" and self.cache.upstash:
-            self.cache.set_json(f"cg:audit:{aid}", audit, ttl_seconds=self.AUDIT_TTL_SECONDS)
+            self.cache.set_json(f"cg:audit:{aid}", audit, ttl_seconds=self.AUDIT_TTL_SECONDS, strict=True)
             idx_key = f"cg:acct_audits:{acct_id}"
             ids: list[str] = self.cache.get_json(idx_key) or []
             ids = [aid] + [x for x in ids if x != aid]
@@ -273,6 +273,7 @@ class AuditStore:
                     is_unlocked, unlock_source, payload_json, created_at, updated_at
                 ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 on conflict(audit_id) do update set
+                    account_id = excluded.account_id,
                     is_unlocked = excluded.is_unlocked,
                     unlock_source = excluded.unlock_source,
                     payload_json = excluded.payload_json,
@@ -423,6 +424,18 @@ class AuditStore:
             )
             self._conn.commit()
             return True
+
+    def unmark_stripe_event_processed(self, event_id: str) -> None:
+        """Roll back an idempotency marker if downstream entitlement application fails."""
+        if not event_id:
+            return
+        if self.backend == "upstash" and self.cache.upstash:
+            self.cache.delete(f"cg:stripe_evt:{event_id}")
+            return
+        assert self._conn is not None
+        with self._lock:
+            self._conn.execute("delete from stripe_events where event_id = ?", (event_id,))
+            self._conn.commit()
 
 
 _store_singleton: AuditStore | None = None

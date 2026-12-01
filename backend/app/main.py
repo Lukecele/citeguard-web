@@ -18,7 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from . import __version__
-from .auditor import DEMO_MANUSCRIPT_TEXT, _public_audit_view, run_document_audit, unlock_existing_audit
+from .auditor import DEMO_MANUSCRIPT_TEXT, _public_audit_view, run_document_audit, unlock_existing_audit, verify_single_smart
 from .billing import (
     confirm_checkout_session,
     create_checkout_session,
@@ -269,10 +269,10 @@ def unlock_with_credit(
     if _has_export_access(audit):
         return _public_audit_view(audit)
     if acct.get("tier") == "pro":
-        return unlock_existing_audit(audit_id, unlock_source="pro", store=store) or {}
+        return unlock_existing_audit(audit_id, unlock_source="pro", owner_account_id=account_id, store=store) or {}
     if int(acct.get("single_pass_credits", 0)) < 1:
         raise HTTPException(status_code=402, detail="No Single Paper Pass credits available.")
-    unlocked = unlock_existing_audit(audit_id, unlock_source="single_pass", store=store)
+    unlocked = unlock_existing_audit(audit_id, unlock_source="single_pass", owner_account_id=account_id, store=store)
     if not unlocked or not unlocked.get("exports_unlocked"):
         raise HTTPException(status_code=503, detail="Could not complete unlock verification; your pass credit was not consumed.")
     store.update_account(account_id, consume_credit=True)
@@ -329,7 +329,7 @@ def verify_single_citation(
     request: Request,
 ) -> dict[str, Any]:
     _enforce_rate_limit(request)
-    return verify_citation(
+    return verify_single_smart(
         req.identifier_or_query,
         claimed_title=req.claimed_title,
         claimed_author=req.claimed_author,

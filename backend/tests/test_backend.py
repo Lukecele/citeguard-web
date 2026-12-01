@@ -847,5 +847,115 @@ def test_v018_credit_safety_resync_webhook_demo_and_bibtex_dedup():
     assert "@article{smith2021clinicalb," in exported
 
 
+def test_v019_stripe_rollback_bbl_zip_ownership_and_single_verify():
+    """Verify session_confirm rollback on transient error, .bbl + >120-image .zip, ownership transfer, and smart /api/verify/single."""
+    import zipfile
+    import pytest
+    import app.billing as billing
+    from app.extractor import extract_text_from_uploads
+    from app.main import settings as app_settings
+    from app.store import get_store
+
+    client = TestClient(app)
+    store = get_store()
+
+    # 1. Transient _apply_entitlement failure must roll back session_confirm so Stripe webhook retry grants entitlement
+    secret = "whsec_v019_rollback"
+    wh_settings = Settings(**{**app_settings.__dict__, "stripe_webhook_secret": secret, "stripe_secret_key": "sk_test_v019"})
+    evt_payload = json.dumps({
+        "id": "evt_v019_retry_01",
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "id": "cs_v019_poison_test",
+                "mode": "subscription",
+                "payment_status": "paid",
+                "customer": "cus_v019_1",
+                "subscription": "sub_v019_1",
+                "metadata": {"account_id": "v019_pro_retry_user", "plan": "pro_monthly", "audit_id": ""},
+            }
+        },
+    }).encode("utf-8")
+    ts = int(time.time())
+    sig = hmac.new(secret.encode("utf-8"), f"{ts}.{evt_payload.decode('utf-8')}".encode("utf-8"), hashlib.sha256).hexdigest()
+    sig_header = f"t={ts},v1={sig}"
+
+    with patch("app.billing._apply_entitlement", side_effect=RuntimeError("Transient Upstash timeout")):
+        with pytest.raises(RuntimeError):
+            billing.handle_stripe_webhook(evt_payload, sig_header, settings=wh_settings, store=store)
+
+    # Stripe retries the exact same webhook event -> must succeed and upgrade user to 'pro'
+    retry_res = billing.handle_stripe_webhook(evt_payload, sig_header, settings=wh_settings, store=store)
+    assert retry_res["received"] is True
+    assert retry_res["duplicate"] is False
+    assert store.get_or_create_account("v019_pro_retry_user")["tier"] == "pro"
+
+    # 2. Overleaf/arXiv .zip with 125 .png figures + main.tex (% \cite{commented}) + main.bbl + CoRR legacy versioned arXiv
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w") as zf:
+        for i in range(125):
+            zf.writestr(f"figs/fig_{i:03d}.png", b"PNG")
+        zf.writestr(
+            "main.tex",
+            r"""
+            \documentclass{article}
+            \begin{document}
+            Real citation \cite{perelman2003} % \cite{commented_out_draft_ref}
+            See also CoRR, abs/math.GT/0309136v2.
+            \end{document}
+            """,
+        )
+        zf.writestr(
+            "main.bbl",
+            r"""
+            \begin{thebibliography}{1}
+            \bibitem{perelman2003} G. Perelman. Ricci flow with surgery. doi:10.1038/s41586-021-03819-2
+            \end{thebibliography}
+            """,
+        )
+    ztxt, _, zfmt = extract_text_from_uploads([("arxiv_pkg.zip", zbuf.getvalue())])
+    assert zfmt == "zip"
+    zcites = extract_citations_smart(ztxt)
+    zids = {c["identifier"] for c in zcites}
+    assert "10.1038/s41586-021-03819-2" in zids
+    assert "arXiv:math.GT/0309136v2" in zids
+    assert "MISSING_BIBTEX_KEY:commented_out_draft_ref" not in zids
+
+    # 3. Unlocking a guest audit after restoring a paid Pass account transfers ownership into Recent Audits
+    with patch("app.auditor.verify_citation", side_effect=_make_fake_verify):
+        guest_audit = client.post(
+            "/api/audit",
+            data={"text": "1. 10.1038/a\n2. 10.1038/b\n3. 10.1038/c\n4. 10.1038/d"},
+            headers={"X-CiteGuard-Account": "guest_temp_v019"},
+        ).json()
+    store.update_account("paid_pass_v019", add_credits=1, issue_access_key=True)
+    with patch("app.auditor.verify_citation", side_effect=_make_fake_verify):
+        ul = client.post(
+            f"/api/audit/{guest_audit['audit_id']}/unlock-with-credit",
+            headers={"X-CiteGuard-Account": "paid_pass_v019"},
+        )
+    assert ul.status_code == 200
+    paid_me = client.get("/api/account/me", headers={"X-CiteGuard-Account": "paid_pass_v019"}).json()
+    assert any(a["audit_id"] == guest_audit["audit_id"] for a in paid_me["recent_audits"])
+
+    # 4. /api/verify/single parses inline Chimera metadata around DOI and caches repeat call
+    with patch("app.auditor.verify_citation", side_effect=_make_fake_verify) as mock_single:
+        s1 = client.post(
+            "/api/verify/single",
+            json={"identifier_or_query": "Einstein et al. (2025). Fake Title. https://doi.org/10.1038/s41586-021-03819-2"},
+        )
+        assert s1.status_code == 200
+        assert s1.json()["verdict"] == "CHIMERA_MISMATCH"
+        assert s1.json()["cached"] is False
+        s2 = client.post(
+            "/api/verify/single",
+            json={"identifier_or_query": "Einstein et al. (2025). Fake Title. https://doi.org/10.1038/s41586-021-03819-2"},
+        )
+        assert s2.status_code == 200
+        assert s2.json()["cached"] is True
+        assert mock_single.call_count == 1
+
+
+
 
 

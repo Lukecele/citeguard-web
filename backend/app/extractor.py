@@ -17,6 +17,8 @@ import pymupdf
 from citeguard_mcp.verifier import (
     _ARXIV_ID_CORE,
     _CORR_ARXIV_RE,
+    _NEXT_SECTION_HEADING_RE,
+    _REF_HEADING_RE,
     ARXIV_REGEX,
     DOI_REGEX,
     PMID_REGEX,
@@ -35,20 +37,16 @@ from citeguard_mcp.verifier import (
     is_same_line_dual_id_alias,
     is_span_covered,
     parse_reference_line,
+    strip_latex_comments,
 )
 
-SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".tex", ".bib", ".md", ".txt", ".zip"}
-_ZIP_TEXT_EXTENSIONS = {".tex", ".bib", ".md", ".txt"}
+SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".tex", ".bib", ".bbl", ".md", ".txt", ".zip"}
+_ZIP_TEXT_EXTENSIONS = {".tex", ".bib", ".bbl", ".md", ".txt"}
 
-_REF_HEADING_RE = re.compile(
-    r"^\s*(?:#+\s*|\\section\*?\{|\\chapter\*?\{)?(?:\d+\.?\s+)?(?:references(?:\s+and\s+notes)?|bibliography|works\s+cited|literature\s+cited)\s*\}?\s*$",
-    re.IGNORECASE | re.MULTILINE,
-)
 _REF_STOP_HEADING_RE = re.compile(
     r"(?im)^\s*(?:#+\s*|\\section\*?\{)?(?:acknowledgements?|funding|author\s+contributions|competing\s+interests|additional\s+information|publisher[’']?s\s+note|open\s+access|appendix|supplementary(?:\s+information)?)\s*\}?\s*$"
 )
 _NUMBERED_REF_SPLIT_RE = re.compile(r"(?m)^(?:\[\d{1,3}\]|\d{1,3}\.)\s+")
-_CORR_ARXIV_RE = re.compile(r"\bCoRR\s*,?\s*abs/(\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+/\d{7})\b", re.IGNORECASE)
 _BIBITEM_RE = re.compile(
     r"\\bibitem(?:\s*\[[^\]]*\])?\s*\{([^}]+)\}([\s\S]*?)(?=\\bibitem|\\end\{thebibliography\}|$)",
     re.IGNORECASE,
@@ -229,22 +227,31 @@ def extract_text_from_upload(
         texts: list[str] = []
         extracted_total = 0
         with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
-            for info in zf.infolist()[:120]:
-                if info.is_dir():
-                    continue
+            matching_infos = [
+                info
+                for info in zf.infolist()
+                if not info.is_dir()
+                and not info.filename.startswith("__MACOSX/")
+                and not Path(info.filename).name.startswith("._")
+                and Path(info.filename).suffix.lower() in _ZIP_TEXT_EXTENSIONS
+            ][:120]
+            for info in matching_infos:
                 inner_ext = Path(info.filename).suffix.lower()
-                if inner_ext not in _ZIP_TEXT_EXTENSIONS:
-                    continue
                 if info.file_size > max_total_bytes or extracted_total + info.file_size > max_total_bytes:
                     raise ValueError("Archive uncompressed text exceeds maximum safety limit.")
                 data = zf.read(info.filename)
                 extracted_total += len(data)
-                texts.append(f"\n% === {Path(info.filename).name} ===\n{_decode_text_bytes(data)}")
+                decoded = _decode_text_bytes(data)
+                if inner_ext in {".tex", ".bbl"}:
+                    decoded = strip_latex_comments(decoded)
+                texts.append(decoded)
         if not texts:
-            raise ValueError("ZIP archive contains no readable .tex, .bib, .md, or .txt files.")
-        return "\n".join(texts), "zip"
+            raise ValueError("ZIP archive contains no readable .tex, .bib, .bbl, .md, or .txt files.")
+        return "\n\n".join(texts), "zip"
 
     text = _decode_text_bytes(raw_bytes)
+    if ext in {".tex", ".bbl"}:
+        text = strip_latex_comments(text)
     return text, ext.lstrip(".")
 
 
@@ -264,10 +271,10 @@ def extract_text_from_uploads(files: list[tuple[str, bytes]]) -> tuple[str, str,
         txt, fmt = extract_text_from_upload(name, raw)
         names.append(name)
         formats.append(fmt)
-        chunks.append(f"\n% === {name} ===\n{txt}")
-    merged_fmt = "tex+bib" if {"tex", "bib"} <= set(formats) else "+".join(dict.fromkeys(formats))
+        chunks.append(txt)
+    merged_fmt = "tex+bib" if {"tex", "bib"} <= set(formats) or {"tex", "bbl"} <= set(formats) else "+".join(dict.fromkeys(formats))
     label = ", ".join(names[:3]) + (f" (+{len(names) - 3})" if len(names) > 3 else "")
-    return "\n".join(chunks), label, merged_fmt[:24]
+    return "\n\n".join(chunks), label, merged_fmt[:24]
 
 
 def _extract_bibtex_entries(text: str) -> tuple[list[dict[str, Any]], set[str]]:
@@ -285,6 +292,14 @@ def extract_citations_smart(text: str) -> list[dict[str, Any]]:
     Extract citations cleanly from BibTeX, LaTeX (\\bibitem, \\cite, \\href, \\_),
     Markdown, PDF/DOCX reference sections, unheaded Vancouver/APA lines, and inline prose citations.
     """
+    is_latex = bool(
+        re.search(
+            r"\\(?:documentclass|begin\{(?:document|thebibliography)\}|(?:sub)*section\*?\{|(?:no)?cite[tp]?\*?(?:\[[^\]]*\])*\{|bibitem\b)",
+            text,
+        )
+    )
+    work_text = strip_latex_comments(text) if is_latex else text
+
     extracted: list[dict[str, Any]] = []
     seen: set[str] = set()
 
@@ -295,13 +310,13 @@ def extract_citations_smart(text: str) -> list[dict[str, Any]]:
             extracted.append(item)
 
     # 1. Balanced-brace BibTeX entries
-    bib_entries, bib_keys = _extract_bibtex_entries(text)
+    bib_entries, bib_keys = _extract_bibtex_entries(work_text)
     for entry in bib_entries:
         _add(entry)
 
     # 2. LaTeX \bibitem{key} entries inside thebibliography
     bibitem_keys: set[str] = set()
-    for m in _BIBITEM_RE.finditer(text):
+    for m in _BIBITEM_RE.finditer(work_text):
         key = m.group(1).strip()
         bibitem_keys.add(key.lower())
         parsed = _parse_reference_line(m.group(2), f"\\bibitem{{{key}}}")
@@ -311,7 +326,8 @@ def extract_citations_smart(text: str) -> list[dict[str, Any]]:
     # Flag orphan LaTeX \cite{missing_key} ONLY if a bibliography dictionary (.bib or \bibitem) exists in input
     known_tex_keys = bib_keys | bibitem_keys
     if known_tex_keys:
-        for cm in _TEX_CITE_CMD_RE.finditer(text):
+        tex_no_comments = work_text if is_latex else strip_latex_comments(work_text)
+        for cm in _TEX_CITE_CMD_RE.finditer(tex_no_comments):
             for raw_key in cm.group(1).split(","):
                 k = raw_key.strip()
                 if k and k.lower() not in known_tex_keys:
@@ -327,17 +343,26 @@ def extract_citations_smart(text: str) -> list[dict[str, Any]]:
                     )
 
     # Normalize LaTeX markup outside BibTeX/thebibliography blocks before scanning prose & reference lists
-    scan_text = _clean_latex_markup(_normalize_url_encoded_dois(_mask_bibtex_and_thebibliography(text)))
+    scan_text = _clean_latex_markup(_normalize_url_encoded_dois(_mask_bibtex_and_thebibliography(work_text)))
     covered_spans: list[tuple[int, int]] = []
+    ref_section_spans: list[tuple[int, int]] = []
 
-    # 3. References / Bibliography section items (both linked and unlinked)
-    ref_heading = _REF_HEADING_RE.search(scan_text)
-    if ref_heading:
+    # 3. References / Bibliography section items (supports multiple chapter/supplementary sections)
+    ref_headings = list(_REF_HEADING_RE.finditer(scan_text))
+    for h_idx, ref_heading in enumerate(ref_headings):
         ref_base = ref_heading.end()
-        ref_section = scan_text[ref_base : ref_base + 80_000]
+        hard_cap = min(
+            ref_headings[h_idx + 1].start() if h_idx + 1 < len(ref_headings) else len(scan_text),
+            ref_base + 80_000,
+        )
+        next_sec = _NEXT_SECTION_HEADING_RE.search(scan_text, ref_base + 1, hard_cap)
+        sec_end = next_sec.start() if next_sec else hard_cap
+        ref_section = scan_text[ref_base:sec_end]
         stop_m = _REF_STOP_HEADING_RE.search(ref_section)
         if stop_m:
             ref_section = ref_section[: stop_m.start()]
+            sec_end = ref_base + stop_m.start()
+        ref_section_spans.append((ref_heading.start(), sec_end))
         num_matches = list(_NUMBERED_REF_SPLIT_RE.finditer(ref_section))
         if num_matches:
             for idx, nm in enumerate(num_matches):
@@ -399,9 +424,8 @@ def extract_citations_smart(text: str) -> list[dict[str, Any]]:
         _add_inline(ax, ax, m.start(), m.end())
 
     # 7. Slide / conference shorthand references (e.g. 'Rif.: Wu et al., NEJM 2020; Sharma et al., Cell 2010')
-    ref_section_start = ref_heading.start() if ref_heading else len(scan_text)
     for m in _SLIDE_SHORTHAND_RE.finditer(scan_text):
-        if m.start() >= ref_section_start:
+        if is_span_covered(m.start(), m.end(), ref_section_spans):
             continue
         snippet = m.group(0)
         if DOI_REGEX.search(snippet) or PMID_REGEX.search(snippet) or ARXIV_REGEX.search(snippet):

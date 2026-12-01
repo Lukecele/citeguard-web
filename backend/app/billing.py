@@ -117,6 +117,10 @@ def _apply_entitlement(
     """Grant Pro subscription or Single Paper Pass credit and unlock target audit."""
     unlocked_audit: dict[str, Any] | None = None
     if plan == "pro_monthly":
+        if audit_id:
+            unlocked_audit = unlock_existing_audit(
+                audit_id, unlock_source="pro", owner_account_id=account_id, store=store
+            )
         store.update_account(
             account_id,
             tier="pro",
@@ -124,8 +128,6 @@ def _apply_entitlement(
             stripe_subscription_id=subscription_id,
             email=email,
         )
-        if audit_id:
-            unlocked_audit = unlock_existing_audit(audit_id, unlock_source="pro", store=store)
     else:
         existing_audit = store.get_audit(audit_id) if audit_id else None
         target_already_unlocked = bool(
@@ -137,6 +139,17 @@ def _apply_entitlement(
             )
         )
         grant_credit = (not audit_id) or (existing_audit is None) or target_already_unlocked
+        if audit_id and not target_already_unlocked and existing_audit is not None:
+            unlocked_audit = unlock_existing_audit(
+                audit_id, unlock_source="single_pass", owner_account_id=account_id, store=store
+            )
+        elif target_already_unlocked and audit_id:
+            unlocked_audit = unlock_existing_audit(
+                audit_id,
+                unlock_source=str(existing_audit.get("unlock_source") or "single_pass"),
+                owner_account_id=account_id,
+                store=store,
+            )
         store.update_account(
             account_id,
             add_credits=1 if grant_credit else 0,
@@ -144,10 +157,6 @@ def _apply_entitlement(
             email=email,
             issue_access_key=True,
         )
-        if audit_id and not target_already_unlocked and existing_audit is not None:
-            unlocked_audit = unlock_existing_audit(audit_id, unlock_source="single_pass", store=store)
-        elif target_already_unlocked:
-            unlocked_audit = unlock_existing_audit(audit_id, unlock_source=str(existing_audit.get("unlock_source") or "single_pass"), store=store)
     return unlocked_audit
 
 
@@ -205,18 +214,24 @@ def confirm_checkout_session(
     event_key = f"session_confirm:{session_id}"
     unlocked = None
     if s.mark_stripe_event_processed(event_key, "checkout.session.confirm"):
-        unlocked = _apply_entitlement(
-            account_id=meta_account,
-            plan=plan,
-            audit_id=audit_id,
-            customer_id=sess.get("customer"),
-            subscription_id=sess.get("subscription"),
-            email=(sess.get("customer_details") or {}).get("email"),
-            store=s,
-        )
-        s.save_checkout_session(session_id, account_id=meta_account, audit_id=audit_id, plan=plan, status="completed")
+        try:
+            unlocked = _apply_entitlement(
+                account_id=meta_account,
+                plan=plan,
+                audit_id=audit_id,
+                customer_id=sess.get("customer"),
+                subscription_id=sess.get("subscription"),
+                email=(sess.get("customer_details") or {}).get("email"),
+                store=s,
+            )
+            s.save_checkout_session(session_id, account_id=meta_account, audit_id=audit_id, plan=plan, status="completed")
+        except Exception:
+            s.unmark_stripe_event_processed(event_key)
+            raise
     elif audit_id:
-        unlocked = unlock_existing_audit(audit_id, unlock_source="stripe_checkout", store=s)
+        unlocked = unlock_existing_audit(
+            audit_id, unlock_source="stripe_checkout", owner_account_id=meta_account, store=s
+        )
 
     return {"status": "completed", "plan": plan, "audit": unlocked, "account": sanitize_account(s.get_or_create_account(meta_account))}
 
@@ -264,27 +279,30 @@ def handle_stripe_webhook(
         if account_id and is_paid:
             session_id = data_obj.get("id", "")
             confirm_key = f"session_confirm:{session_id}" if session_id else ""
-            already_confirmed = bool(
-                confirm_key and not s.mark_stripe_event_processed(confirm_key, event_type)
-            )
-            if not already_confirmed:
-                _apply_entitlement(
-                    account_id=account_id,
-                    plan=plan,
-                    audit_id=audit_id,
-                    customer_id=data_obj.get("customer"),
-                    subscription_id=data_obj.get("subscription"),
-                    email=(data_obj.get("customer_details") or {}).get("email"),
-                    store=s,
-                )
-            if session_id:
-                s.save_checkout_session(
-                    session_id,
-                    account_id=account_id,
-                    audit_id=audit_id,
-                    plan=plan,
-                    status="completed",
-                )
+            newly_confirmed = (not confirm_key) or s.mark_stripe_event_processed(confirm_key, event_type)
+            if newly_confirmed:
+                try:
+                    _apply_entitlement(
+                        account_id=account_id,
+                        plan=plan,
+                        audit_id=audit_id,
+                        customer_id=data_obj.get("customer"),
+                        subscription_id=data_obj.get("subscription"),
+                        email=(data_obj.get("customer_details") or {}).get("email"),
+                        store=s,
+                    )
+                    if session_id:
+                        s.save_checkout_session(
+                            session_id,
+                            account_id=account_id,
+                            audit_id=audit_id,
+                            plan=plan,
+                            status="completed",
+                        )
+                except Exception:
+                    if confirm_key:
+                        s.unmark_stripe_event_processed(confirm_key)
+                    raise
     elif event_type in {"customer.subscription.deleted", "invoice.payment_failed"}:
         sub_meta = (data_obj.get("subscription_details") or {}).get("metadata") or {}
         parent_meta = ((data_obj.get("parent") or {}).get("subscription_details") or {}).get("metadata") or {}
@@ -405,17 +423,22 @@ def restore_from_stripe_session(
     plan = meta.get("plan") or ("pro_monthly" if sess.get("mode") == "subscription" else "single_pass")
     audit_id = meta.get("audit_id") or None
     clean_sess_id = session_id.strip()
-    if s.mark_stripe_event_processed(f"session_confirm:{clean_sess_id}", "checkout.session.restore"):
-        _apply_entitlement(
-            account_id=acct_id,
-            plan=plan,
-            audit_id=audit_id,
-            customer_id=sess.get("customer"),
-            subscription_id=sess.get("subscription"),
-            email=cust_email,
-            store=s,
-        )
-        s.save_checkout_session(clean_sess_id, account_id=acct_id, audit_id=audit_id, plan=plan, status="completed")
+    restore_key = f"session_confirm:{clean_sess_id}"
+    if s.mark_stripe_event_processed(restore_key, "checkout.session.restore"):
+        try:
+            _apply_entitlement(
+                account_id=acct_id,
+                plan=plan,
+                audit_id=audit_id,
+                customer_id=sess.get("customer"),
+                subscription_id=sess.get("subscription"),
+                email=cust_email,
+                store=s,
+            )
+            s.save_checkout_session(clean_sess_id, account_id=acct_id, audit_id=audit_id, plan=plan, status="completed")
+        except Exception:
+            s.unmark_stripe_event_processed(restore_key)
+            raise
 
     acct = s.update_account(
         acct_id,

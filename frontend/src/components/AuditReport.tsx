@@ -107,6 +107,9 @@ export default function AuditReport({
   const idOnlyCount =
     audit.id_only_count ??
     audit.results.filter((r) => r.verdict === "VERIFIED" && r.checks?.metadata_compared === false).length;
+  const unavailableCount =
+    audit.unavailable_count ??
+    audit.results.filter((r) => r.verdict === "REGISTRY_UNAVAILABLE").length;
   const remainingWord = audit.locked_citations === 1 ? "reference" : "references";
 
   return (
@@ -244,7 +247,7 @@ export default function AuditReport({
         )}
 
         {/* Traffic-Light KPI Filter Pills */}
-        <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-6">
+        <div className={`mt-5 grid grid-cols-2 gap-3 ${unavailableCount > 0 ? "sm:grid-cols-7" : "sm:grid-cols-6"}`}>
           {isIncompletePreview ? (
             <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5">
               <div className="text-[11px] font-bold uppercase tracking-wider text-amber-800">
@@ -291,6 +294,17 @@ export default function AuditReport({
             { key: "CHIMERA_MISMATCH" as FilterKey, label: "Chimera", value: audit.chimera_count, sub: null, cls: "text-amber-700" },
             { key: "RETRACTED" as FilterKey, label: "Retracted", value: audit.retracted_count, sub: null, cls: "text-rose-700" },
             { key: "FABRICATED_OR_UNRESOLVED" as FilterKey, label: "Fabricated", value: audit.fabricated_count, sub: null, cls: "text-red-700" },
+            ...(unavailableCount > 0
+              ? [
+                  {
+                    key: "REGISTRY_UNAVAILABLE" as FilterKey,
+                    label: "Unavailable",
+                    value: unavailableCount,
+                    sub: "retryable",
+                    cls: "text-slate-600",
+                  },
+                ]
+              : []),
           ].map((pill) => (
             <button
               key={pill.key}

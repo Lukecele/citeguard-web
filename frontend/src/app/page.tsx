@@ -3,10 +3,12 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AlertCircle,
   BookOpen,
   CheckCircle2,
   Database,
   History,
+  Info,
   KeyRound,
   Layers,
   Loader2,
@@ -170,13 +172,15 @@ export default function HomePage() {
         void refreshState();
       })
       .catch((err) => {
-        if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+        if (err instanceof ApiError && (err.status === 400 || err.status === 403 || err.status === 404)) {
           try {
             window.sessionStorage.removeItem(PENDING_SESSION_KEY);
           } catch {
             // ignore
           }
           window.history.replaceState({}, "", window.location.pathname);
+        } else if (auditId) {
+          void fetchAuditById(auditId).then(setCurrentAudit).catch(() => {});
         }
         setBanner({
           kind: "error",
@@ -259,7 +263,13 @@ export default function HomePage() {
     try {
       const unlocked = await unlockAuditWithCredit(currentAudit.audit_id);
       setCurrentAudit(unlocked);
-      setBanner({ kind: "success", text: "1 Single Paper Pass credit applied — full audit unlocked." });
+      setBanner({
+        kind: "success",
+        text:
+          account?.tier === "pro" || unlocked.unlock_source === "pro"
+            ? "Full audit & exports unlocked with CiteGuard Pro."
+            : "1 Single Paper Pass credit applied — full audit unlocked.",
+      });
       void refreshState();
     } catch (err) {
       setBanner({
@@ -391,7 +401,13 @@ export default function HomePage() {
                   : "border-slate-200 bg-white text-slate-800"
             }`}
           >
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            {banner.kind === "success" ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+            ) : banner.kind === "error" ? (
+              <AlertCircle className="h-4 w-4 shrink-0" />
+            ) : (
+              <Info className="h-4 w-4 shrink-0" />
+            )}
             <span>{banner.text}</span>
           </div>
         )}

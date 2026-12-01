@@ -18,7 +18,7 @@ interface UploadWorkbenchProps {
   onRunDemo: () => Promise<void>;
 }
 
-const ACCEPTED = ".pdf,.docx,.tex,.bib,.md,.txt,.zip";
+const ACCEPTED = ".pdf,.docx,.tex,.bib,.bbl,.md,.txt,.zip";
 
 export default function UploadWorkbench({
   loading,
@@ -33,7 +33,17 @@ export default function UploadWorkbench({
 
   const handleFiles = (files: FileList | null) => {
     if (!files || files.length === 0) return;
-    setSelectedFiles(Array.from(files).slice(0, 10));
+    const incoming = Array.from(files);
+    setSelectedFiles((prev) => {
+      const merged = [...prev];
+      for (const f of incoming) {
+        if (!merged.some((m) => m.name === f.name && m.size === f.size)) {
+          merged.push(f);
+        }
+      }
+      return merged.slice(0, 10);
+    });
+    if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
   const removeFile = (idx: number) => {

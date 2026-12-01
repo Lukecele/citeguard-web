@@ -510,6 +510,34 @@ def verify_item_cached(item: dict[str, Any], cache: CacheService | None = None) 
     return res
 
 
+def verify_single_smart(
+    identifier_or_query: str,
+    *,
+    claimed_title: str | None = None,
+    claimed_author: str | None = None,
+    claimed_year: int | str | None = None,
+    cache: CacheService | None = None,
+) -> dict[str, Any]:
+    """Verify a single identifier, BibTeX block, or full formatted reference with caching & OpenAlex fallback."""
+    raw = (identifier_or_query or "").strip()
+    if claimed_title is None and claimed_author is None and claimed_year is None:
+        extracted = extract_citations_smart(raw)
+        if len(extracted) == 1:
+            return verify_item_cached(extracted[0], cache=cache)
+        parsed = parse_reference_line(raw, "query", strict_author_header=True)
+        if parsed:
+            return verify_item_cached(parsed, cache=cache)
+
+    item: dict[str, Any] = {
+        "source_label": "Single Citation",
+        "identifier": raw,
+        "claimed_title": claimed_title,
+        "claimed_author": claimed_author,
+        "claimed_year": claimed_year,
+    }
+    return verify_item_cached(item, cache=cache)
+
+
 def _compute_stats(results: list[dict[str, Any]], total_extracted: int) -> dict[str, Any]:
     audited = len(results)
     verified_count = sum(1 for r in results if r.get("verdict") == "VERIFIED")
@@ -641,6 +669,7 @@ def unlock_existing_audit(
     audit_id: str,
     *,
     unlock_source: str,
+    owner_account_id: str | None = None,
     max_workers: int = 6,
     cache: CacheService | None = None,
     store: AuditStore | None = None,
@@ -657,6 +686,9 @@ def unlock_existing_audit(
         else (audit.get("is_unlocked") and audit.get("unlock_source") != "free_tier")
     )
     if already_exported:
+        if owner_account_id and audit.get("account_id") != owner_account_id:
+            audit["account_id"] = owner_account_id
+            s.save_audit(audit)
         return _public_audit_view(audit)
 
     pending = audit.get("pending_items") or []
@@ -669,6 +701,8 @@ def unlock_existing_audit(
     total_count = max(len(all_results), int(audit.get("total_citations", 0)))
     stats = _compute_stats(all_results, total_count)
     audit.update(stats)
+    if owner_account_id:
+        audit["account_id"] = owner_account_id
     audit["results"] = all_results
     audit["pending_items"] = []
     audit["locked_previews"] = []

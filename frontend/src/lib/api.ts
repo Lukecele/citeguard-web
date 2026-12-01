@@ -219,15 +219,29 @@ export async function confirmCheckoutSession(sessionId: string): Promise<{
   audit?: AuditReportData | null;
   account: AccountInfo;
 }> {
-  return apiFetch(
-    "/api/billing/confirm-session",
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ session_id: sessionId }),
-    },
-    { retries: 10, retryDelayMs: 5000 }
-  );
+  const settleDelaysMs = [2000, 3000, 4000, 5000];
+  let lastErr: unknown;
+  for (let i = 0; i <= settleDelaysMs.length; i++) {
+    try {
+      return await apiFetch(
+        "/api/billing/confirm-session",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session_id: sessionId }),
+        },
+        { retries: 8, retryDelayMs: 4000 }
+      );
+    } catch (err) {
+      lastErr = err;
+      if (err instanceof ApiError && err.status === 402 && i < settleDelaysMs.length) {
+        await sleep(settleDelaysMs[i]);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error("Could not confirm checkout session.");
 }
 
 export function getExportUrl(auditId: string, kind: "bibtex" | "pdf" | "json"): string {

@@ -150,6 +150,10 @@ class CacheService:
                 pass
         now = time.time()
         with self._lock:
+            if len(self._rl_mem) > 512:
+                expired_keys = [k for k, (_, exp) in self._rl_mem.items() if now > exp]
+                for k in expired_keys:
+                    self._rl_mem.pop(k, None)
             count, reset_at = self._rl_mem.get(rl_key, (0, now + window_seconds))
             if now > reset_at:
                 count = 0
