@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BookOpen,
   CheckCircle2,
@@ -50,6 +50,26 @@ export default function HomePage() {
   const [loadingAudit, setLoadingAudit] = useState(false);
   const [checkoutLoading, setCheckoutLoading] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ kind: "success" | "error" | "info"; text: string } | null>(null);
+  const checkoutRedirectingRef = useRef(false);
+
+  // Reset Stripe redirect button state when users return via browser Back / bfcache
+  useEffect(() => {
+    const resetCheckoutState = () => {
+      checkoutRedirectingRef.current = false;
+      setCheckoutLoading((prev) => (prev === "credit" ? prev : null));
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible" && checkoutRedirectingRef.current) {
+        resetCheckoutState();
+      }
+    };
+    window.addEventListener("pageshow", resetCheckoutState);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pageshow", resetCheckoutState);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
 
   const refreshState = useCallback(async (): Promise<boolean> => {
     try {
@@ -185,8 +205,10 @@ export default function HomePage() {
         plan,
         audit_id: currentAudit?.audit_id || undefined,
       });
+      checkoutRedirectingRef.current = true;
       window.location.href = res.checkout_url;
     } catch (err) {
+      checkoutRedirectingRef.current = false;
       setBanner({
         kind: "error",
         text: err instanceof Error ? err.message : "Could not initiate Stripe Checkout.",
@@ -432,7 +454,9 @@ export default function HomePage() {
                   <div className="min-w-0 pr-2">
                     <div className="truncate font-semibold text-slate-900">{ra.filename}</div>
                     <div className="font-mono text-[11px] text-slate-500">
-                      {ra.audited_citations}/{ra.total_citations} refs · {ra.integrity_score}%
+                      {ra.locked_citations > 0
+                        ? `${ra.audited_citations}/${ra.total_citations} checked · ${ra.locked_citations} not verified`
+                        : `${ra.audited_citations}/${ra.total_citations} refs · ${ra.integrity_score}%`}
                     </div>
                   </div>
                   <span

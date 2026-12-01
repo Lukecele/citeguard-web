@@ -594,4 +594,65 @@ def test_health_supports_get_and_head():
     assert head_res.status_code == 200
 
 
+def test_vancouver_apa_format_parity_bare_id_flag_and_incomplete_preview():
+    """Ensure Vancouver/APA lists catch chimeras, bare IDs flag uncompared metadata, and incomplete previews hide hash."""
+    client = TestClient(app)
+    headers = {"X-CiteGuard-Account": "user_adam_feedback_v1"}
+
+    # 1. Incomplete free preview (4 citations with free limit 3): must NOT emit certificate hash
+    preview_text = "\n".join([
+        "1. DOI: 10.1038/s41586-021-03819-1",
+        "2. DOI: 10.1038/s41586-021-03819-2",
+        "3. DOI: 10.1038/s41586-021-03819-3",
+        "4. DOI: 10.1038/s41586-021-03819-4",
+    ])
+    mock_id_only = {**MOCK_ALPHA, "checks": {"metadata_compared": False, "compared_fields": []}}
+    with patch("app.auditor.verify_citation", return_value=mock_id_only):
+        prev_res = client.post("/api/audit", data={"text": preview_text}, headers=headers)
+    assert prev_res.status_code == 200
+    prev_body = prev_res.json()
+    assert prev_body["audited_citations"] == 3
+    assert prev_body["total_citations"] == 4
+    assert prev_body["locked_citations"] == 1
+    assert prev_body["preview_incomplete"] is True
+    assert prev_body["verification_hash"] is None
+    assert "not yet verified" in prev_body["summary"]
+    assert prev_body["id_only_count"] == 3
+    assert prev_body["metadata_verified_count"] == 0
+
+    # 2. Unheaded Vancouver list with neuroscience text pointing to bean rust PMID must flag Chimera via API
+    vanc_text = (
+        "1. Pellegrini L, Bonfio C. Brain organoids and choroid plexus development. "
+        "Nature Neuroscience. 2020;23(5):612-620. PMID: 98765432\n"
+    )
+    with patch("app.auditor.verify_citation", side_effect=lambda *a, **kw: {
+        **MOCK_ALPHA,
+        "verified": False,
+        "verdict": "CHIMERA_MISMATCH",
+        "checks": {"title_similarity": 0.0, "author_match": False, "year_delta": 16, "metadata_compared": True},
+        "issues": ["CHIMERA TITLE MISMATCH"],
+    }) as mock_v:
+        v_res = client.post("/api/audit", data={"text": vanc_text}, headers=headers)
+        assert v_res.status_code == 200
+        v_body = v_res.json()
+        assert v_body["chimera_count"] == 1
+        assert v_body["verified_count"] == 0
+        _, kwargs = mock_v.call_args
+        assert kwargs["claimed_author"] == "Pellegrini"
+        assert kwargs["claimed_year"] == 2020
+        assert "Brain organoids" in (kwargs["claimed_title"] or "")
+
+    # 3. Single plain APA line extracts author/year/title identically to BibTeX
+    apa_line = (
+        "FakeAuthor, M. (2025). Brain organoids in neurodevelopment. "
+        "Nature Neuroscience, 23(5), 612-620. https://doi.org/10.1038/s41586-021-03819-2"
+    )
+    apa_items = extract_citations_smart(apa_line)
+    assert len(apa_items) == 1
+    assert apa_items[0]["claimed_author"] == "FakeAuthor"
+    assert apa_items[0]["claimed_year"] == 2025
+    assert "Brain organoids in neurodevelopment" == apa_items[0]["claimed_title"]
+
+
+
 

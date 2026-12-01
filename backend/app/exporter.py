@@ -21,8 +21,10 @@ def generate_clean_bibtex(audit: dict[str, Any]) -> str:
     for idx, r in enumerate(audit.get("results") or [], start=1):
         verdict = r.get("verdict", "UNKNOWN")
         src = r.get("source_label") or f"Citation #{idx}"
+        meta_compared = (r.get("checks") or {}).get("metadata_compared")
         if verdict == "VERIFIED" and r.get("bibtex"):
-            lines.append(f"% [{idx}] VERIFIED via {r.get('registry')} ({src})")
+            note = "ID RESOLVED ONLY (metadata not compared)" if meta_compared is False else "VERIFIED"
+            lines.append(f"% [{idx}] {note} via {r.get('registry')} ({src})")
             lines.append(r["bibtex"])
             lines.append("")
         elif r.get("bibtex"):
@@ -41,6 +43,7 @@ def generate_clean_bibtex(audit: dict[str, Any]) -> str:
 def _verdict_badge_html(verdict: str) -> str:
     colors = {
         "VERIFIED": ("#065f46", "#d1fae5", "VERIFIED"),
+        "ID_ONLY": ("#075985", "#e0f2fe", "ID ONLY"),
         "CHIMERA_MISMATCH": ("#92400e", "#fef3c7", "CHIMERA"),
         "RETRACTED": ("#991b1b", "#fee2e2", "RETRACTED"),
         "FABRICATED_OR_UNRESOLVED": ("#991b1b", "#fee2e2", "FABRICATED"),
@@ -67,8 +70,11 @@ def generate_pdf_certificate(audit: dict[str, Any]) -> bytes:
         rec = r.get("record") or {}
         ident = html.escape(str(rec.get("doi") or rec.get("pmid") or rec.get("arxiv_id") or r.get("query") or r.get("source_label") or "-"))
         title = html.escape(str(rec.get("title") or r.get("source_label") or "Unresolved citation")[:110])
-        issues = html.escape("; ".join(r.get("issues") or ["All registry checks passed"])[:140])
-        badge = _verdict_badge_html(str(r.get("verdict") or "UNKNOWN"))
+        meta_compared = (r.get("checks") or {}).get("metadata_compared")
+        default_msg = "ID resolves; no metadata compared" if meta_compared is False else "All registry checks passed"
+        issues = html.escape("; ".join(r.get("issues") or [default_msg])[:140])
+        verdict = str(r.get("verdict") or "UNKNOWN")
+        badge = _verdict_badge_html("ID_ONLY" if verdict == "VERIFIED" and meta_compared is False else verdict)
         reg = html.escape(str(r.get("registry") or "-"))
         rows_html.append(
             f"""

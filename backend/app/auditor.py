@@ -17,6 +17,7 @@ from citeguard_mcp.verifier import (
     ARXIV_REGEX,
     DOI_REGEX,
     PMID_REGEX,
+    TITLE_SIMILARITY_THRESHOLD,
     _clean_doi,
     _title_similarity,
     verify_citation,
@@ -62,7 +63,7 @@ def _cache_key(item: dict[str, Any]) -> str:
         ]
     )
     digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
-    return f"cg:verify:v3:{digest}"
+    return f"cg:verify:v4:{digest}"
 
 
 _PUBMED_THROTTLE_LOCK = threading.Lock()
@@ -255,21 +256,28 @@ def _verify_openalex_work_record(work: dict[str, Any], *, raw_query: str, claime
 
     issues: list[str] = []
     checks: dict[str, Any] = {}
+    compared_fields: list[str] = []
     if claimed_title:
         sim = _title_similarity(claimed_title, title)
         checks["title_similarity"] = sim
-        if sim < 0.48:
+        if title:
+            compared_fields.append("title")
+        if sim < TITLE_SIMILARITY_THRESHOLD:
             issues.append(f"CHIMERA TITLE MISMATCH: Claimed title '{claimed_title}' differs from '{title}' ({sim:.0%}).")
     if claimed_author and authors:
         am = _author_matches_list(claimed_author, authors)
         checks["author_match"] = am
+        compared_fields.append("author")
         if not am:
             issues.append(f"CHIMERA AUTHOR MISMATCH: Claimed author '{claimed_author}' not found among actual authors ({', '.join(authors[:4])}).")
     if claimed_year is not None and year:
         delta = abs(int(claimed_year) - int(year))
         checks["year_delta"] = delta
+        compared_fields.append("year")
         if delta > 2:
             issues.append(f"YEAR MISMATCH: Claimed publication year {claimed_year} differs from official registry year {year}.")
+    checks["compared_fields"] = compared_fields
+    checks["metadata_compared"] = bool(compared_fields)
 
     if is_retracted:
         verdict = "RETRACTED"
@@ -512,6 +520,12 @@ def verify_item_cached(item: dict[str, Any], cache: CacheService | None = None) 
 def _compute_stats(results: list[dict[str, Any]], total_extracted: int) -> dict[str, Any]:
     audited = len(results)
     verified_count = sum(1 for r in results if r.get("verdict") == "VERIFIED")
+    metadata_verified_count = sum(
+        1
+        for r in results
+        if r.get("verdict") == "VERIFIED" and (r.get("checks") or {}).get("metadata_compared")
+    )
+    id_only_count = verified_count - metadata_verified_count
     chimera_count = sum(1 for r in results if r.get("verdict") == "CHIMERA_MISMATCH")
     fabricated_count = sum(1 for r in results if r.get("verdict") == "FABRICATED_OR_UNRESOLVED")
     retracted_count = sum(1 for r in results if r.get("verdict") == "RETRACTED")
@@ -523,12 +537,19 @@ def _compute_stats(results: list[dict[str, Any]], total_extracted: int) -> dict[
         "audited_citations": audited,
         "locked_citations": locked_count,
         "verified_count": verified_count,
+        "metadata_verified_count": metadata_verified_count,
+        "id_only_count": id_only_count,
         "chimera_count": chimera_count,
         "fabricated_count": fabricated_count,
         "retracted_count": retracted_count,
         "unavailable_count": unavailable_count,
         "integrity_score": score,
     }
+
+
+def _certificate_hash(audit_id: str, filename: str, total: int) -> str:
+    digest = hashlib.sha256(f"{audit_id}:{filename}:{total}".encode("utf-8")).hexdigest()[:16].upper()
+    return f"CG-{digest}"
 
 
 def _mask_pending_item(item: dict[str, Any], index: int) -> dict[str, Any]:
@@ -580,7 +601,23 @@ def run_document_audit(
 
     stats = _compute_stats(results, total)
     audit_id = f"aud_{uuid.uuid4().hex[:24]}"
-    digest = hashlib.sha256(f"{audit_id}:{filename}:{total}".encode("utf-8")).hexdigest()[:16].upper()
+    preview_incomplete = stats["locked_citations"] > 0
+    v_hash = None if preview_incomplete else _certificate_hash(audit_id, filename, total)
+
+    if preview_incomplete:
+        summary = (
+            f"Previewed {stats['audited_citations']} of {total} citation(s) "
+            f"({stats['locked_citations']} reference(s) not yet verified): "
+            f"{stats['verified_count']} checked OK, {stats['chimera_count']} CHIMERA_MISMATCH, "
+            f"{stats['fabricated_count']} FABRICATED, {stats['retracted_count']} RETRACTED."
+        )
+    else:
+        summary = (
+            f"Audited {stats['audited_citations']} of {total} citation(s): "
+            f"{stats['verified_count']} VERIFIED, {stats['chimera_count']} CHIMERA_MISMATCH, "
+            f"{stats['fabricated_count']} FABRICATED, {stats['retracted_count']} RETRACTED "
+            f"(Integrity Score: {stats['integrity_score']}%)."
+        )
 
     audit_payload: dict[str, Any] = {
         "audit_id": audit_id,
@@ -590,8 +627,9 @@ def run_document_audit(
         "free_limit": cfg.free_citation_limit,
         "is_unlocked": unlimited,
         "exports_unlocked": exports_unlocked,
+        "preview_incomplete": preview_incomplete,
         "unlock_source": unlock_source,
-        "verification_hash": f"CG-{digest}",
+        "verification_hash": v_hash,
         "elapsed_ms": elapsed_ms,
         **stats,
         "results": results,
@@ -600,12 +638,7 @@ def run_document_audit(
             for idx, it in enumerate(pending_items, start=len(active_items) + 1)
         ],
         "pending_items": pending_items,
-        "summary": (
-            f"Audited {stats['audited_citations']} of {total} citation(s): "
-            f"{stats['verified_count']} VERIFIED, {stats['chimera_count']} CHIMERA_MISMATCH, "
-            f"{stats['fabricated_count']} FABRICATED, {stats['retracted_count']} RETRACTED "
-            f"(Integrity Score: {stats['integrity_score']}%)."
-        ),
+        "summary": summary,
     }
     s.save_audit(audit_payload)
     return _public_audit_view(audit_payload)
@@ -640,13 +673,20 @@ def unlock_existing_audit(
             extra_results = list(pool.map(lambda it: verify_item_cached(it, cache=c), pending))
 
     all_results = list(audit.get("results") or []) + extra_results
-    stats = _compute_stats(all_results, max(len(all_results), int(audit.get("total_citations", 0))))
+    total_count = max(len(all_results), int(audit.get("total_citations", 0)))
+    stats = _compute_stats(all_results, total_count)
     audit.update(stats)
     audit["results"] = all_results
     audit["pending_items"] = []
     audit["locked_previews"] = []
     audit["is_unlocked"] = True
     audit["exports_unlocked"] = True
+    audit["preview_incomplete"] = False
+    audit["verification_hash"] = audit.get("verification_hash") or _certificate_hash(
+        audit_id,
+        str(audit.get("filename") or "manuscript"),
+        total_count,
+    )
     audit["unlock_source"] = unlock_source
     audit["summary"] = (
         f"Unlocked & audited all {stats['audited_citations']} citation(s): "

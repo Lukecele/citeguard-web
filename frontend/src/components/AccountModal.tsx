@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, Copy, CreditCard, ExternalLink, KeyRound, Loader2, Sparkles, X } from "lucide-react";
 import { openBillingPortal, restoreAccount } from "@/lib/api";
 import type { AccountInfo, RecentAuditSummary } from "@/lib/types";
@@ -26,6 +26,12 @@ export default function AccountModal({
   const [portalLoading, setPortalLoading] = useState(false);
   const [copiedKey, setCopiedKey] = useState(false);
   const [message, setMessage] = useState<{ kind: "error" | "success"; text: string } | null>(null);
+
+  useEffect(() => {
+    const resetPortal = () => setPortalLoading(false);
+    window.addEventListener("pageshow", resetPortal);
+    return () => window.removeEventListener("pageshow", resetPortal);
+  }, []);
 
   if (!open) return null;
 

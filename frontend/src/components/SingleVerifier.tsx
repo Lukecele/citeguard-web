@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Check, Copy, ExternalLink, Loader2, Search } from "lucide-react";
 import { verifySingleCitation } from "@/lib/api";
 import type { CitationResult } from "@/lib/types";
-import { VERDICT_META } from "./verdictMeta";
+import { getCheckBadges, getResultPresentation } from "./verdictMeta";
 
 export default function SingleVerifier() {
   const [query, setQuery] = useState("10.1038/s41586-021-03819-2");
@@ -36,7 +36,8 @@ export default function SingleVerifier() {
     }
   };
 
-  const meta = result ? VERDICT_META[result.verdict] || VERDICT_META.REGISTRY_UNAVAILABLE : null;
+  const meta = result ? getResultPresentation(result) : null;
+  const checkBadges = result ? getCheckBadges(result) : [];
 
   return (
     <div className="space-y-4">
@@ -147,6 +148,30 @@ export default function SingleVerifier() {
             </div>
           ) : null}
 
+          {checkBadges.length > 0 && (
+            <div className="mt-3 flex flex-wrap items-center gap-1.5">
+              {checkBadges.map((b) => (
+                <span
+                  key={b.key}
+                  className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                    b.tone === "pass"
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                      : b.tone === "warn"
+                        ? "border-red-200 bg-red-50 text-red-800"
+                        : "border-slate-200 bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  {b.label}
+                </span>
+              ))}
+              {meta.isIdOnly && (
+                <span className="text-[11px] text-slate-500">
+                  Add Claimed Author, Year, or Title above to detect chimera swaps.
+                </span>
+              )}
+            </div>
+          )}
+
           {result.issues && result.issues.length > 0 && (
             <ul className="mt-3 space-y-1 rounded-xl bg-slate-50 p-3 text-xs text-slate-800">
               {result.issues.map((issue, idx) => (
@@ -157,7 +182,7 @@ export default function SingleVerifier() {
             </ul>
           )}
 
-          {result.bibtex && (
+          {result.bibtex && result.verdict !== "RETRACTED" && (
             <div className="mt-3 flex justify-end">
               <button
                 type="button"
@@ -169,7 +194,13 @@ export default function SingleVerifier() {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 {copiedBib ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-                {copiedBib ? "BibTeX Copied" : "Copy Clean BibTeX"}
+                {copiedBib
+                  ? "BibTeX Copied"
+                  : result.verdict === "CHIMERA_MISMATCH"
+                    ? "Copy Official Record BibTeX (replaces chimera)"
+                    : meta.isIdOnly
+                      ? "Copy Registry BibTeX"
+                      : "Copy Clean BibTeX"}
               </button>
             </div>
           )}

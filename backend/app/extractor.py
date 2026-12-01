@@ -19,6 +19,15 @@ from citeguard_mcp.verifier import (
     DOI_REGEX,
     PMID_REGEX,
     _clean_doi,
+    _clean_latex_markup,
+    _coalesce_numbered_blocks_anywhere,
+    _coalesce_unnumbered_reference_lines,
+    _extract_first_author_surname,
+    _extract_inline_reference_metadata,
+    _extract_prose_context,
+    _mask_bibtex_and_thebibliography,
+    _split_authors_and_title,
+    parse_reference_line,
 )
 
 SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".tex", ".bib", ".md", ".txt", ".zip"}
@@ -38,14 +47,6 @@ _BIBITEM_RE = re.compile(
     re.IGNORECASE,
 )
 _TEX_CITE_CMD_RE = re.compile(r"\\(?:no)?cite[tp]?\*?(?:\[[^\]]*\])*\{([^}]+)\}")
-_PROSE_AUTHOR_YEAR_RE = re.compile(
-    r"(?:"
-    r"([A-Z][A-Za-z\u00C0-\u024F'\-]+)(?:\s+et\s+al\.|\s+(?:&|and)\s+[A-Z][A-Za-z\u00C0-\u024F'\-]+)?\s*\((\d{4})[a-z]?\)"
-    r"|"
-    r"\(\s*([A-Z][A-Za-z\u00C0-\u024F'\-]+)(?:\s+et\s+al\.|\s+(?:&|and)\s+[A-Z][A-Za-z\u00C0-\u024F'\-]+)?\s*,?\s*(\d{4})[a-z]?\s*\)"
-    r")"
-)
-_REF_ENTRY_YEAR_RE = re.compile(r"(?:^|[\s\.;,(])((?:19|20)\d{2})[a-z]?(?:[\s\.;,):]|$)")
 
 _JOURNAL_ABBREV_MAP: dict[str, str] = {
     "nejm": "N Engl J Med",
@@ -344,161 +345,15 @@ def _extract_bibtex_entries(text: str) -> tuple[list[dict[str, Any]], set[str]]:
     return entries, bib_keys
 
 
-def _extract_first_author_surname(author_text: str) -> str | None:
-    """Extract primary author surname from 'Last, F.', 'Last FI.', or 'First Last' citation formats."""
-    cleaned = re.sub(r"\s+", " ", (author_text or "").strip(" ,.;:"))
-    if not cleaned:
-        return None
-    # Stop before journal/title clauses when first author ends with initials + period (e.g. 'Hata AN. Nat Med 2016')
-    clause_m = re.match(r"^([A-Z][A-Za-z\u00C0-\u024F'\-]+(?:\s+[A-Z]{1,3})?)\.\s+", cleaned)
-    if clause_m:
-        head = clause_m.group(1)
-    else:
-        head = re.split(r"\s+(?:and|&)\s+|;|\s+et\s+al\.?", cleaned, maxsplit=1)[0].strip()
-    if "," in head:
-        before_comma, after_comma = [p.strip() for p in head.split(",", 1)]
-        before_words = re.findall(r"[A-Za-z\u00C0-\u024F'\-]+", before_comma)
-        after_words = re.findall(r"[A-Za-z\u00C0-\u024F'\-]+", after_comma)
-        # 'Ravi, M.' or 'Wu, Yi-Long' -> surname precedes comma unless before_comma is 'First Middle Last' and after is another author
-        if len(before_words) == 1 or (after_words and len(after_words[0]) <= 2):
-            return before_words[-1]
-        if len(before_words) >= 2 and any(tok.lower() in {"van", "von", "de", "di", "la"} for tok in before_words[:-1]):
-            return before_words[-1]
-        # 'Jimmy Lei Ba, Jamie Ryan Kiros' -> full first author before comma
-        return before_words[-1] if before_words else None
-    words = re.findall(r"[A-Za-z\u00C0-\u024F'\-]+", head)
-    if not words:
-        return None
-    # 'M. Mori' vs 'Sepp Hochreiter' vs 'Hata AN' / 'Wu YL'
-    if len(words) >= 2 and (len(words[-1]) <= 2 or words[-1].isupper()) and len(words[0]) >= 2 and words[0][0].isupper():
-        return words[0]
-    return words[-1]
-
-
-def _split_authors_and_title(no_tail: str) -> tuple[str | None, str | None]:
-    """Split a formatted reference string into (author_surname, probable_title)."""
-    # 1. Explicit 'et al.' author termination (e.g. 'Chen, X. et al. Photocatalytic oxidation...')
-    et_al_m = re.search(r"\bet\s+al\.?\s+", no_tail)
-    if et_al_m and et_al_m.start() < 160:
-        author = _extract_first_author_surname(no_tail[: et_al_m.start()])
-        rest = no_tail[et_al_m.end() :].strip()
-    else:
-        # 2. Split on period ending a surname/word (not single initial 'M.') or final author initial before Title ('J. A. The...' / 'A. E. ERS spectrum...')
-        split_m = re.search(
-            r"(?:(?<![A-Z])\.\s+|\b[A-Z]\.\s+(?=(?:[A-Z][a-z\u00C0-\u024F]{2,}|[A-Z]{2,}(?:[\-\s]+[A-Za-z0-9]+))(?:\s+[A-Za-z0-9'\-]+|\s*[:\-])))",
-            no_tail,
-        )
-        if split_m and split_m.start() < 220:
-            author = _extract_first_author_surname(no_tail[: split_m.start()])
-            rest = no_tail[split_m.end() :].strip()
-        else:
-            author = _extract_first_author_surname(no_tail)
-            rest = no_tail
-
-    if not rest:
-        return author, None
-
-    # Take first substantive sentence as the paper title (avoid picking long conference proceedings lines)
-    title_cand = re.split(r"(?<![A-Z])\.\s+|\?\s+", rest, maxsplit=1)[0].strip(" \"'.,;")
-    title_cand = re.sub(r",?\s*(?:19|20)\d{2}[a-z]?$", "", title_cand).strip()
-    if len(title_cand) < 16:
-        sentences = [s.strip(" \"'.,;") for s in re.split(r"\.\s+|\?\s+", rest) if len(s.strip()) >= 16]
-        title_cand = sentences[0] if sentences else ""
-    return author, (title_cand if len(title_cand) >= 16 else None)
-
-
 def _parse_reference_line(ref_text: str, idx_label: str) -> dict[str, Any] | None:
-    """Parse a bibliography or \\bibitem reference block into identifier + claimed metadata."""
-    # Preserve \\newblock field boundaries before general LaTeX cleanup
-    raw_blocks = [b.strip() for b in re.split(r"\\newblock\b", ref_text) if b.strip()] if "\\newblock" in ref_text else []
-    cleaned = " ".join(_clean_latex_markup(ref_text).split()).strip()
-    if len(cleaned) < 20:
-        return None
-
-    doi_m = DOI_REGEX.search(cleaned)
-    pmid_m = PMID_REGEX.search(cleaned)
-    arxiv_m = ARXIV_REGEX.search(cleaned) or _CORR_ARXIV_RE.search(cleaned)
-
-    ident: str | None = None
-    if doi_m:
-        ident = _clean_doi(doi_m.group(1))
-    elif pmid_m:
-        ident = f"PMID:{pmid_m.group(1)}"
-    elif arxiv_m:
-        ident = f"arXiv:{arxiv_m.group(1)}"
-
-    year_m = _REF_ENTRY_YEAR_RE.search(cleaned)
-    claimed_year = int(year_m.group(1)) if year_m else None
-
-    if len(raw_blocks) >= 2:
-        claimed_author = _extract_first_author_surname(" ".join(_clean_latex_markup(raw_blocks[0]).split()))
-        raw_title_blk = " ".join(_clean_latex_markup(raw_blocks[1]).split()).strip(" .\"',;")
-        raw_title_blk = re.sub(r"(?:https?://\S+|doi:\s*\S+|pmid:\s*\d+|arxiv:\s*\S+|CoRR\s*,?\s*abs/\S+).*$", "", raw_title_blk, flags=re.IGNORECASE).strip(" .\"',;")
-        claimed_title = raw_title_blk if len(raw_title_blk) >= 14 else None
-    else:
-        no_tail = re.sub(
-            r"(?:https?://\S+|doi:\s*\S+|pmid:\s*\d+|arxiv:\s*\S+|CoRR\s*,?\s*abs/\S+).*$",
-            "",
-            cleaned,
-            flags=re.IGNORECASE,
-        )
-        claimed_author, claimed_title = _split_authors_and_title(no_tail)
-
-    if not ident and claimed_title and len(claimed_title) >= 16:
-        ident = f"{claimed_title} ({claimed_year})" if claimed_year else claimed_title
-
-    if not ident:
-        return None
-
-    return {
-        "source_label": f"Reference {idx_label}" if ident == claimed_title or (claimed_title and ident.startswith(claimed_title)) else f"Reference {idx_label} ({ident[:38]})",
-        "identifier": ident,
-        "claimed_title": claimed_title,
-        "claimed_author": claimed_author,
-        "claimed_year": claimed_year,
-        "raw_context": cleaned[:240],
-    }
-
-
-def _coalesce_unnumbered_reference_lines(ref_section: str) -> list[str]:
-    """Rejoin multi-line wrapped APA/Harvard/Nature references inside PDF/text sections."""
-    entries: list[str] = []
-    current: list[str] = []
-    new_entry_re = re.compile(r"^[A-Z][A-Za-z\u00C0-\u024F'\-]+,\s+[A-Z]")
-
-    for raw_line in ref_section.splitlines():
-        line = raw_line.strip()
-        if not line:
-            if current:
-                entries.append(" ".join(current))
-                current = []
-            continue
-        if new_entry_re.match(line) and current:
-            entries.append(" ".join(current))
-            current = [line]
-        else:
-            current.append(line)
-    if current:
-        entries.append(" ".join(current))
-    return [e for e in entries if len(e) >= 25]
-
-
-def _extract_prose_context(text: str, match_start: int) -> tuple[str | None, int | None]:
-    """Inspect ~180 characters preceding an inline DOI/PMID/arXiv for '(Author, Year)' cues."""
-    window = text[max(0, match_start - 180) : match_start]
-    matches = list(_PROSE_AUTHOR_YEAR_RE.finditer(window))
-    if not matches:
-        return None, None
-    last = matches[-1]
-    author = last.group(1) or last.group(3)
-    year_str = last.group(2) or last.group(4)
-    return author, int(year_str) if year_str and year_str.isdigit() else None
+    """Delegate bibliography parsing to the shared verifier implementation with raw context."""
+    return parse_reference_line(ref_text, idx_label, include_raw_context=True)
 
 
 def extract_citations_smart(text: str) -> list[dict[str, Any]]:
     """
     Extract citations cleanly from BibTeX, LaTeX (\\bibitem, \\cite, \\href, \\_),
-    Markdown, PDF/DOCX reference sections, and inline prose citations.
+    Markdown, PDF/DOCX reference sections, unheaded Vancouver/APA lines, and inline prose citations.
     """
     extracted: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -541,8 +396,8 @@ def extract_citations_smart(text: str) -> list[dict[str, Any]]:
                         }
                     )
 
-    # Normalize LaTeX markup before prose / bibliography scanning
-    scan_text = _clean_latex_markup(_normalize_url_encoded_dois(text))
+    # Normalize LaTeX markup outside BibTeX/thebibliography blocks before scanning prose & reference lists
+    scan_text = _clean_latex_markup(_normalize_url_encoded_dois(_mask_bibtex_and_thebibliography(text)))
 
     # 3. References / Bibliography section items (both linked and unlinked)
     ref_heading = _REF_HEADING_RE.search(scan_text)
@@ -565,63 +420,41 @@ def extract_citations_smart(text: str) -> list[dict[str, Any]]:
                 if parsed:
                     _add(parsed)
 
-    # 4. Inline DOIs (with prose Author/Year chimera context)
+    # 3b. Unheaded numbered reference lists (e.g., pasted Vancouver/IEEE bibliographies without a heading)
+    for lbl, block in _coalesce_numbered_blocks_anywhere(scan_text):
+        parsed = parse_reference_line(block, lbl, strict_author_header=True, include_raw_context=True)
+        if parsed:
+            _add(parsed)
+
+    # 4-6. Inline DOIs, PubMed PMIDs, arXiv IDs & CoRR references (with plain-text ref or prose context)
+    def _add_inline(ident: str, source_label: str, start: int, end: int) -> None:
+        title, author, year = _extract_inline_reference_metadata(scan_text, start, end)
+        _add(
+            {
+                "source_label": source_label,
+                "identifier": ident,
+                "claimed_title": title,
+                "claimed_author": author,
+                "claimed_year": year,
+                "raw_context": scan_text[max(0, start - 90) : end + 40].replace("\n", " ").strip(),
+            }
+        )
+
     for m in DOI_REGEX.finditer(scan_text):
         doi = _clean_doi(m.group(1))
-        author, year = _extract_prose_context(scan_text, m.start())
-        _add(
-            {
-                "source_label": f"DOI {doi}",
-                "identifier": doi,
-                "claimed_title": None,
-                "claimed_author": author,
-                "claimed_year": year,
-                "raw_context": scan_text[max(0, m.start() - 90) : m.end() + 40].replace("\n", " ").strip(),
-            }
-        )
+        _add_inline(doi, f"DOI {doi}", m.start(), m.end())
 
-    # 5. Inline PubMed PMIDs
     for m in PMID_REGEX.finditer(scan_text):
         pmid = f"PMID:{m.group(1)}"
-        author, year = _extract_prose_context(scan_text, m.start())
-        _add(
-            {
-                "source_label": pmid,
-                "identifier": pmid,
-                "claimed_title": None,
-                "claimed_author": author,
-                "claimed_year": year,
-                "raw_context": scan_text[max(0, m.start() - 90) : m.end() + 40].replace("\n", " ").strip(),
-            }
-        )
+        _add_inline(pmid, pmid, m.start(), m.end())
 
-    # 6. Inline arXiv IDs & CoRR abs/YYYY.NNNNN references
     for m in ARXIV_REGEX.finditer(scan_text):
         ax = f"arXiv:{m.group(1)}"
-        author, year = _extract_prose_context(scan_text, m.start())
-        _add(
-            {
-                "source_label": ax,
-                "identifier": ax,
-                "claimed_title": None,
-                "claimed_author": author,
-                "claimed_year": year,
-                "raw_context": scan_text[max(0, m.start() - 90) : m.end() + 40].replace("\n", " ").strip(),
-            }
-        )
+        _add_inline(ax, ax, m.start(), m.end())
+
     for m in _CORR_ARXIV_RE.finditer(scan_text):
         ax = f"arXiv:{m.group(1)}"
-        author, year = _extract_prose_context(scan_text, m.start())
-        _add(
-            {
-                "source_label": ax,
-                "identifier": ax,
-                "claimed_title": None,
-                "claimed_author": author,
-                "claimed_year": year,
-                "raw_context": scan_text[max(0, m.start() - 90) : m.end() + 40].replace("\n", " ").strip(),
-            }
-        )
+        _add_inline(ax, ax, m.start(), m.end())
 
     # 7. Slide / conference shorthand references (e.g. 'Rif.: Wu et al., NEJM 2020; Sharma et al., Cell 2010')
     ref_section_start = ref_heading.start() if ref_heading else len(scan_text)

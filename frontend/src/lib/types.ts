@@ -39,6 +39,8 @@ export interface CitationResult {
     title_similarity?: number;
     author_match?: boolean;
     year_delta?: number;
+    metadata_compared?: boolean;
+    compared_fields?: string[];
   };
   issues?: string[];
   recommendation?: string;
@@ -62,13 +64,16 @@ export interface AuditReportData {
   free_limit: number;
   is_unlocked: boolean;
   exports_unlocked?: boolean;
+  preview_incomplete?: boolean;
   unlock_source: string;
-  verification_hash: string;
+  verification_hash: string | null;
   elapsed_ms: number;
   total_citations: number;
   audited_citations: number;
   locked_citations: number;
   verified_count: number;
+  metadata_verified_count?: number;
+  id_only_count?: number;
   chimera_count: number;
   fabricated_count: number;
   retracted_count: number;
