@@ -18,15 +18,21 @@ export default function SingleVerifier() {
 
   const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!query.trim() || loading) return;
+    const cleanQuery = query.trim();
+    if (cleanQuery.length < 2 || loading) return;
+    const rawYear = claimedYear.trim();
+    if (rawYear && !/^\d{4}$/.test(rawYear)) {
+      setError("Claimed year must be a 4-digit integer (e.g. 2021).");
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
       const res = await verifySingleCitation({
-        identifier_or_query: query.trim(),
+        identifier_or_query: cleanQuery,
         claimed_title: claimedTitle.trim() || undefined,
         claimed_author: claimedAuthor.trim() || undefined,
-        claimed_year: claimedYear.trim() ? Number(claimedYear.trim()) : undefined,
+        claimed_year: rawYear ? Number(rawYear) : undefined,
       });
       setResult(res);
     } catch (err) {
@@ -97,7 +103,7 @@ export default function SingleVerifier() {
         <div className="flex justify-end">
           <button
             type="submit"
-            disabled={loading || !query.trim()}
+            disabled={loading || query.trim().length < 2}
             className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:bg-slate-300"
           >
             {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}

@@ -186,11 +186,11 @@ class AuditStore:
         acct["updated_at"] = time.time()
 
         if self.backend == "upstash" and self.cache.upstash:
-            self.cache.set_json(f"cg:acct:{acct['account_id']}", acct)
+            self.cache.set_json(f"cg:acct:{acct['account_id']}", acct, strict=True)
             if acct.get("stripe_customer_id"):
-                self.cache.set_json(f"cg:stripe_cus:{acct['stripe_customer_id']}", acct["account_id"])
+                self.cache.set_json(f"cg:stripe_cus:{acct['stripe_customer_id']}", acct["account_id"], strict=True)
             if acct.get("access_key_hash"):
-                self.cache.set_json(f"cg:keyhash:{acct['access_key_hash']}", acct["account_id"])
+                self.cache.set_json(f"cg:keyhash:{acct['access_key_hash']}", acct["account_id"], strict=True)
             return acct
 
         assert self._conn is not None
@@ -361,7 +361,7 @@ class AuditStore:
             "completed_at": now if status == "completed" else None,
         }
         if self.backend == "upstash" and self.cache.upstash:
-            self.cache.set_json(f"cg:chk:{session_id}", data, ttl_seconds=60 * 60 * 24 * 7)
+            self.cache.set_json(f"cg:chk:{session_id}", data, ttl_seconds=60 * 60 * 24 * 7, strict=True)
             return
         assert self._conn is not None
         with self._lock:
@@ -406,6 +406,7 @@ class AuditStore:
                 f"cg:stripe_evt:{event_id}",
                 {"event_id": event_id, "event_type": event_type, "processed_at": time.time()},
                 ttl_seconds=self.STRIPE_EVENT_TTL_SECONDS,
+                strict=True,
             )
 
         assert self._conn is not None

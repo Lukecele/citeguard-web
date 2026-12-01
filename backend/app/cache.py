@@ -76,7 +76,14 @@ class CacheService:
                 return None
             return json.loads(raw)
 
-    def set_json(self, key: str, value: Any, ttl_seconds: int | None = None) -> None:
+    def set_json(
+        self,
+        key: str,
+        value: Any,
+        ttl_seconds: int | None = None,
+        *,
+        strict: bool = False,
+    ) -> None:
         raw = json.dumps(value, ensure_ascii=False)
         if self.upstash:
             try:
@@ -86,12 +93,20 @@ class CacheService:
                     self.upstash.command("SET", key, raw)
                 return
             except Exception:
-                pass
+                if strict:
+                    raise
         with self._lock:
             exp = (time.time() + ttl_seconds) if ttl_seconds and ttl_seconds > 0 else None
             self._mem[key] = (exp, raw)
 
-    def set_nx_json(self, key: str, value: Any, ttl_seconds: int) -> bool:
+    def set_nx_json(
+        self,
+        key: str,
+        value: Any,
+        ttl_seconds: int,
+        *,
+        strict: bool = False,
+    ) -> bool:
         """Atomically set key only if it does not exist (Redis SET NX EX). Returns True if set."""
         raw = json.dumps(value, ensure_ascii=False)
         if self.upstash:
@@ -99,7 +114,8 @@ class CacheService:
                 res = self.upstash.command("SET", key, raw, "NX", "EX", int(ttl_seconds))
                 return res == "OK"
             except Exception:
-                pass
+                if strict:
+                    raise
         now = time.time()
         with self._lock:
             entry = self._mem.get(key)

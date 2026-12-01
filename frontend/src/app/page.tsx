@@ -22,6 +22,7 @@ import PricingSection from "@/components/PricingSection";
 import SingleVerifier from "@/components/SingleVerifier";
 import UploadWorkbench from "@/components/UploadWorkbench";
 import {
+  ApiError,
   confirmCheckoutSession,
   createCheckout,
   fetchAccount,
@@ -169,6 +170,14 @@ export default function HomePage() {
         void refreshState();
       })
       .catch((err) => {
+        if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+          try {
+            window.sessionStorage.removeItem(PENDING_SESSION_KEY);
+          } catch {
+            // ignore
+          }
+          window.history.replaceState({}, "", window.location.pathname);
+        }
         setBanner({
           kind: "error",
           text:
@@ -223,14 +232,14 @@ export default function HomePage() {
     }
   };
 
-  const handleCheckout = async (plan: "single_pass" | "pro_monthly") => {
+  const handleCheckout = async (plan: "single_pass" | "pro_monthly", targetAuditId?: string) => {
     setCheckoutLoading(plan);
     setBanner(null);
     trackEvent("checkout_started", { plan });
     try {
       const res = await createCheckout({
         plan,
-        audit_id: currentAudit?.audit_id || undefined,
+        audit_id: targetAuditId || undefined,
       });
       checkoutRedirectingRef.current = true;
       window.location.href = res.checkout_url;
@@ -452,10 +461,13 @@ export default function HomePage() {
         {currentAudit && (
           <div className="mt-8">
             <AuditReport
+              key={currentAudit.audit_id}
               audit={currentAudit}
               account={account}
               checkoutLoading={checkoutLoading}
-              onUnlockCheckout={handleCheckout}
+              onUnlockCheckout={(plan) =>
+                handleCheckout(plan, currentAudit.exports_unlocked ? undefined : currentAudit.audit_id)
+              }
               onUnlockCredit={handleUnlockCredit}
             />
           </div>
@@ -506,7 +518,7 @@ export default function HomePage() {
         <PricingSection
           currentTier={account?.tier ?? "free"}
           checkoutLoading={checkoutLoading}
-          onSelectPlan={handleCheckout}
+          onSelectPlan={(plan) => handleCheckout(plan, undefined)}
         />
       </main>
 
@@ -517,6 +529,14 @@ export default function HomePage() {
         onAccountRestored={(restoredAcct, audits) => {
           setAccount(restoredAcct);
           setRecentAudits(audits);
+          if (restoredAcct.tier === "pro" && currentAudit && !currentAudit.exports_unlocked) {
+            void unlockAuditWithCredit(currentAudit.audit_id)
+              .then((unlocked) => {
+                setCurrentAudit(unlocked);
+                void refreshState();
+              })
+              .catch(() => {});
+          }
           setBanner({
             kind: "success",
             text:

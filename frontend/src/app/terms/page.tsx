@@ -57,7 +57,7 @@ export default function TermsPage() {
               </li>
             </ul>
             <p>
-              All payments are processed securely in Euros (EUR) via <strong>Stripe Checkout</strong> (payment cards, Apple Pay, Google Pay, SEPA). Fulfilment is immediate upon payment confirmation.
+              All payments are processed securely in Euros (EUR) via <strong>Stripe Checkout</strong> (payment cards, Apple Pay, Google Pay, Link). Fulfilment is immediate upon payment confirmation.
             </p>
           </section>
 

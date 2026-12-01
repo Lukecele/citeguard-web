@@ -15,18 +15,25 @@ from typing import Any
 import docx
 import pymupdf
 from citeguard_mcp.verifier import (
+    _ARXIV_ID_CORE,
+    _CORR_ARXIV_RE,
     ARXIV_REGEX,
     DOI_REGEX,
     PMID_REGEX,
     _clean_doi,
     _clean_latex_markup,
     _coalesce_numbered_blocks_anywhere,
+    _coalesce_numbered_blocks_with_spans,
     _coalesce_unnumbered_reference_lines,
+    _coalesce_unnumbered_reference_lines_with_spans,
     _extract_first_author_surname,
     _extract_inline_reference_metadata,
     _extract_prose_context,
     _mask_bibtex_and_thebibliography,
     _split_authors_and_title,
+    extract_bibtex_entries,
+    is_same_line_dual_id_alias,
+    is_span_covered,
     parse_reference_line,
 )
 
@@ -132,19 +139,6 @@ def _rejoin_pdf_wrapped_dois(text: str) -> str:
         r"\1\2",
         text,
     )
-
-
-def _clean_latex_markup(text: str) -> str:
-    """Strip common LaTeX inline formatting while preserving BibTeX blocks & identifier characters."""
-    out = text.replace("\\_", "_").replace("\\&", "&").replace("~", " ")
-    out = re.sub(r"\\newblock\b", " ", out)
-    out = re.sub(r"\\href\{([^}]+)\}\{([^}]*)\}", r"\2 (\1)", out)
-    out = re.sub(r"\\url\{([^}]+)\}", r"\1", out)
-    out = re.sub(r"\\doi\{([^}]+)\}", r"doi:\1", out)
-    out = re.sub(r"\\(?:emph|textit|textbf|texttt|textrm)\{([^{}]*)\}", r"\1", out)
-    out = re.sub(r"\{\\(?:em|it|bf|rm|sc)\s+([^{}]*)\}", r"\1", out)
-    out = re.sub(r"\{(?:\\[`'\"^~=.c])\{?([A-Za-z])\}?\}", r"\1", out)
-    return out
 
 
 def _extract_docx_notes_xml(raw_bytes: bytes) -> list[str]:
@@ -277,72 +271,8 @@ def extract_text_from_uploads(files: list[tuple[str, bytes]]) -> tuple[str, str,
 
 
 def _extract_bibtex_entries(text: str) -> tuple[list[dict[str, Any]], set[str]]:
-    """Parse @type{key, ...} blocks using balanced brace counting so nested braces do not truncate."""
-    entries: list[dict[str, Any]] = []
-    bib_keys: set[str] = set()
-    start_re = re.compile(r"@(\w+)\s*\{\s*([^,\s]+)\s*,", re.IGNORECASE)
-    pos = 0
-    while True:
-        m = start_re.search(text, pos)
-        if not m:
-            break
-        entry_type = m.group(1).lower()
-        key = m.group(2).strip()
-        if entry_type in {"comment", "preamble", "string"}:
-            pos = m.end()
-            continue
-        depth = 1
-        idx = m.end()
-        n = len(text)
-        while idx < n and depth > 0:
-            ch = text[idx]
-            if ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-            idx += 1
-        body = text[m.end() : idx - 1]
-        pos = idx
-        bib_keys.add(key.lower())
-
-        clean_body = _clean_latex_markup(body)
-        doi_m = re.search(r"\bdoi\s*=\s*[\{\"]([^\"}]+)[\"\}]", clean_body, re.IGNORECASE)
-        eprint_m = re.search(r"\beprint\s*=\s*[\{\"]([^\"}]+)[\"\}]", clean_body, re.IGNORECASE)
-        pmid_m = re.search(r"\bpmid\s*=\s*[\{\"]?(\d{4,9})[\"\}]?", clean_body, re.IGNORECASE)
-        title_m = re.search(r"\btitle\s*=\s*(?:\{((?:[^{}]|\{[^{}]*\})*)\}|\"([^\"]+)\")", clean_body, re.IGNORECASE)
-        author_m = re.search(r"\bauthor\s*=\s*(?:\{((?:[^{}]|\{[^{}]*\})*)\}|\"([^\"]+)\")", clean_body, re.IGNORECASE)
-        year_m = re.search(r"\byear\s*=\s*[\{\"]?(\d{4})[\"\}]?", clean_body, re.IGNORECASE)
-
-        raw_title = (title_m.group(1) or title_m.group(2) or "").strip() if title_m else None
-        raw_author = (author_m.group(1) or author_m.group(2) or "").strip() if author_m else None
-        cleaned_title = re.sub(r"[{}]", "", raw_title).strip() if raw_title else None
-        first_author = (
-            re.sub(r"[{}]", "", raw_author.split(" and ")[0]).split(",")[0].strip()
-            if raw_author
-            else None
-        )
-        ident: str | None = None
-        if doi_m:
-            ident = _clean_doi(doi_m.group(1))
-        elif pmid_m:
-            ident = f"PMID:{pmid_m.group(1)}"
-        elif eprint_m and re.match(r"^\d{4}\.\d{4,5}(?:v\d+)?$", eprint_m.group(1).strip()):
-            ident = f"arXiv:{eprint_m.group(1).strip()}"
-        elif cleaned_title:
-            ident = cleaned_title
-
-        if ident:
-            entries.append(
-                {
-                    "source_label": f"BibTeX @{key}",
-                    "identifier": ident,
-                    "claimed_title": cleaned_title,
-                    "claimed_author": first_author,
-                    "claimed_year": int(year_m.group(1)) if year_m else None,
-                    "raw_context": body[:240].strip(),
-                }
-            )
-    return entries, bib_keys
+    """Delegate BibTeX extraction to shared balanced-brace verifier implementation with raw context."""
+    return extract_bibtex_entries(text, include_raw_context=True, fallback_to_key=True)
 
 
 def _parse_reference_line(ref_text: str, idx_label: str) -> dict[str, Any] | None:
@@ -398,36 +328,48 @@ def extract_citations_smart(text: str) -> list[dict[str, Any]]:
 
     # Normalize LaTeX markup outside BibTeX/thebibliography blocks before scanning prose & reference lists
     scan_text = _clean_latex_markup(_normalize_url_encoded_dois(_mask_bibtex_and_thebibliography(text)))
+    covered_spans: list[tuple[int, int]] = []
 
     # 3. References / Bibliography section items (both linked and unlinked)
     ref_heading = _REF_HEADING_RE.search(scan_text)
     if ref_heading:
-        ref_section = scan_text[ref_heading.end() : ref_heading.end() + 80_000]
+        ref_base = ref_heading.end()
+        ref_section = scan_text[ref_base : ref_base + 80_000]
         stop_m = _REF_STOP_HEADING_RE.search(ref_section)
         if stop_m:
             ref_section = ref_section[: stop_m.start()]
-        chunks = _NUMBERED_REF_SPLIT_RE.split(ref_section)
-        num_markers = _NUMBERED_REF_SPLIT_RE.findall(ref_section)
-        if len(chunks) > 1:
-            for idx, chunk in enumerate(chunks[1:], start=0):
-                label = num_markers[idx].strip() if idx < len(num_markers) else f"#{idx + 1}"
-                parsed = _parse_reference_line(chunk, label)
+        num_matches = list(_NUMBERED_REF_SPLIT_RE.finditer(ref_section))
+        if num_matches:
+            for idx, nm in enumerate(num_matches):
+                end_pos = num_matches[idx + 1].start() if idx + 1 < len(num_matches) else len(ref_section)
+                chunk = ref_section[nm.end() : end_pos]
+                parsed = _parse_reference_line(chunk, nm.group(0).strip())
                 if parsed:
                     _add(parsed)
+                    covered_spans.append((ref_base + nm.start(), ref_base + end_pos))
         else:
-            for line_no, block in enumerate(_coalesce_unnumbered_reference_lines(ref_section), start=1):
+            for line_no, (block, bs, be) in enumerate(_coalesce_unnumbered_reference_lines_with_spans(ref_section), start=1):
                 parsed = _parse_reference_line(block, f"#{line_no}")
                 if parsed:
                     _add(parsed)
+                    covered_spans.append((ref_base + bs, ref_base + be))
 
     # 3b. Unheaded numbered reference lists (e.g., pasted Vancouver/IEEE bibliographies without a heading)
-    for lbl, block in _coalesce_numbered_blocks_anywhere(scan_text):
+    for lbl, block, bs, be in _coalesce_numbered_blocks_with_spans(scan_text):
         parsed = parse_reference_line(block, lbl, strict_author_header=True, include_raw_context=True)
         if parsed:
             _add(parsed)
+            covered_spans.append((bs, be))
 
-    # 4-6. Inline DOIs, PubMed PMIDs, arXiv IDs & CoRR references (with plain-text ref or prose context)
+    # 4-6. Inline DOIs, PubMed PMIDs, arXiv IDs & CoRR references (skipping dual-ID aliases in same reference)
+    inline_id_spans: list[tuple[int, int]] = []
+
     def _add_inline(ident: str, source_label: str, start: int, end: int) -> None:
+        if is_span_covered(start, end, covered_spans):
+            return
+        if is_same_line_dual_id_alias(scan_text, start, end, inline_id_spans):
+            return
+        inline_id_spans.append((start, end))
         title, author, year = _extract_inline_reference_metadata(scan_text, start, end)
         _add(
             {

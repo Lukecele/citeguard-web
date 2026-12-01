@@ -7,10 +7,11 @@ import html
 from typing import Any
 
 import pymupdf
+from citeguard_mcp.verifier import deduplicate_bibtex_key
 
 
 def generate_clean_bibtex(audit: dict[str, Any]) -> str:
-    """Generate a clean .bib file with verified entries and explicit warnings for flagged items."""
+    """Generate a clean .bib file with unique cite keys, verified entries, and explicit warnings."""
     lines = [
         f"% CiteGuard Web Clean Bibliography Export",
         f"% Audit ID: {audit.get('audit_id')} | Verification Hash: {audit.get('verification_hash')}",
@@ -18,6 +19,7 @@ def generate_clean_bibtex(audit: dict[str, Any]) -> str:
         f"% Generated UTC: {datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%SZ')}",
         "",
     ]
+    seen_keys: set[str] = set()
     for idx, r in enumerate(audit.get("results") or [], start=1):
         verdict = r.get("verdict", "UNKNOWN")
         src = r.get("source_label") or f"Citation #{idx}"
@@ -25,7 +27,7 @@ def generate_clean_bibtex(audit: dict[str, Any]) -> str:
         if verdict == "VERIFIED" and r.get("bibtex"):
             note = "ID RESOLVED ONLY (metadata not compared)" if meta_compared is False else "VERIFIED"
             lines.append(f"% [{idx}] {note} via {r.get('registry')} ({src})")
-            lines.append(r["bibtex"])
+            lines.append(deduplicate_bibtex_key(r["bibtex"], seen_keys))
             lines.append("")
         elif r.get("bibtex"):
             issues = " | ".join(r.get("issues") or [verdict])
@@ -68,7 +70,8 @@ def generate_pdf_certificate(audit: dict[str, Any]) -> bytes:
     rows_html: list[str] = []
     for idx, r in enumerate(audit.get("results") or [], start=1):
         rec = r.get("record") or {}
-        ident = html.escape(str(rec.get("doi") or rec.get("pmid") or rec.get("arxiv_id") or r.get("query") or r.get("source_label") or "-"))
+        raw_ident = str(rec.get("doi") or rec.get("pmid") or rec.get("arxiv_id") or r.get("query") or r.get("source_label") or "-")
+        ident = html.escape(raw_ident[:93] + "..." if len(raw_ident) > 96 else raw_ident)
         title = html.escape(str(rec.get("title") or r.get("source_label") or "Unresolved citation")[:110])
         meta_compared = (r.get("checks") or {}).get("metadata_compared")
         default_msg = "ID resolves; no metadata compared" if meta_compared is False else "All registry checks passed"

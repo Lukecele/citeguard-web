@@ -127,15 +127,27 @@ def _apply_entitlement(
         if audit_id:
             unlocked_audit = unlock_existing_audit(audit_id, unlock_source="pro", store=store)
     else:
+        existing_audit = store.get_audit(audit_id) if audit_id else None
+        target_already_unlocked = bool(
+            existing_audit
+            and (
+                existing_audit.get("exports_unlocked")
+                if "exports_unlocked" in existing_audit
+                else (existing_audit.get("is_unlocked") and existing_audit.get("unlock_source") != "free_tier")
+            )
+        )
+        grant_credit = (not audit_id) or (existing_audit is None) or target_already_unlocked
         store.update_account(
             account_id,
-            add_credits=0 if audit_id else 1,
+            add_credits=1 if grant_credit else 0,
             stripe_customer_id=customer_id,
             email=email,
             issue_access_key=True,
         )
-        if audit_id:
+        if audit_id and not target_already_unlocked and existing_audit is not None:
             unlocked_audit = unlock_existing_audit(audit_id, unlock_source="single_pass", store=store)
+        elif target_already_unlocked:
+            unlocked_audit = unlock_existing_audit(audit_id, unlock_source=str(existing_audit.get("unlock_source") or "single_pass"), store=store)
     return unlocked_audit
 
 
@@ -274,11 +286,54 @@ def handle_stripe_webhook(
                     status="completed",
                 )
     elif event_type in {"customer.subscription.deleted", "invoice.payment_failed"}:
+        sub_meta = (data_obj.get("subscription_details") or {}).get("metadata") or {}
+        parent_meta = ((data_obj.get("parent") or {}).get("subscription_details") or {}).get("metadata") or {}
+        account_id = (
+            (data_obj.get("metadata") or {}).get("account_id")
+            or sub_meta.get("account_id")
+            or parent_meta.get("account_id")
+            or s.find_account_by_stripe_customer(str(data_obj.get("customer") or ""))
+        )
+        if account_id:
+            if event_type == "invoice.payment_failed" and data_obj.get("billing_reason") == "subscription_create":
+                pass
+            else:
+                s.update_account(account_id, tier="free", stripe_subscription_id="")
+    elif event_type == "invoice.paid" and (data_obj.get("subscription") or ((data_obj.get("parent") or {}).get("subscription_details") or {}).get("subscription")):
+        sub_meta = (data_obj.get("subscription_details") or {}).get("metadata") or {}
+        parent_sub = (data_obj.get("parent") or {}).get("subscription_details") or {}
+        account_id = (
+            (data_obj.get("metadata") or {}).get("account_id")
+            or sub_meta.get("account_id")
+            or (parent_sub.get("metadata") or {}).get("account_id")
+            or s.find_account_by_stripe_customer(str(data_obj.get("customer") or ""))
+        )
+        sub_id = str(data_obj.get("subscription") or parent_sub.get("subscription") or "") or None
+        if account_id:
+            s.update_account(
+                account_id,
+                tier="pro",
+                stripe_customer_id=data_obj.get("customer"),
+                stripe_subscription_id=sub_id,
+                email=data_obj.get("customer_email"),
+                issue_access_key=True,
+            )
+    elif event_type == "customer.subscription.updated":
         account_id = (data_obj.get("metadata") or {}).get("account_id") or s.find_account_by_stripe_customer(
             str(data_obj.get("customer") or "")
         )
+        status = str(data_obj.get("status") or "").lower()
         if account_id:
-            s.update_account(account_id, tier="free", stripe_subscription_id="")
+            if status in {"active", "trialing"}:
+                s.update_account(
+                    account_id,
+                    tier="pro",
+                    stripe_customer_id=data_obj.get("customer"),
+                    stripe_subscription_id=data_obj.get("id"),
+                    issue_access_key=True,
+                )
+            elif status in {"canceled", "unpaid", "incomplete_expired"}:
+                s.update_account(account_id, tier="free", stripe_subscription_id="")
 
     if not s.mark_stripe_event_processed(event_id, event_type):
         return {"received": True, "duplicate": True, "event_id": event_id}

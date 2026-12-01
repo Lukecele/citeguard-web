@@ -763,5 +763,89 @@ def test_single_pass_customer_creation_access_key_and_receipt_reconcile():
     assert (restored_acct.get("access_key") or "").startswith("cgk_")
 
 
+def test_v018_credit_safety_resync_webhook_demo_and_bibtex_dedup():
+    """Verify unlocked-audit credit preservation, credit rollback safety, Pro recovery webhook, Demo, and .bib key dedup."""
+    import app.billing as billing
+    from app.auditor import DEMO_MANUSCRIPT_TEXT
+    from app.exporter import generate_clean_bibtex
+    from app.store import get_store
+    from citeguard_mcp.verifier import _format_bibtex
+
+    client = TestClient(app)
+    store = get_store()
+    h = {"X-CiteGuard-Account": "v018_buyer_01"}
+
+    with patch("app.auditor.verify_citation", side_effect=_make_fake_verify):
+        a1 = client.post("/api/audit", data={"text": "Jumper et al. (2021) doi:10.1038/s41586-021-03819-2"}, headers=h).json()
+    chk1 = client.post("/api/billing/checkout", json={"plan": "single_pass", "audit_id": a1["audit_id"]}, headers=h).json()
+    client.post("/api/billing/confirm-session", json={"session_id": chk1["session_id"]}, headers=h)
+
+    # Buying another Single Paper Pass while viewing the ALREADY unlocked audit must grant +1 credit
+    chk2 = client.post("/api/billing/checkout", json={"plan": "single_pass", "audit_id": a1["audit_id"]}, headers=h).json()
+    conf2 = client.post("/api/billing/confirm-session", json={"session_id": chk2["session_id"]}, headers=h).json()
+    assert conf2["account"]["single_pass_credits"] == 1
+
+    # Credit must NOT be consumed if unlock_existing_audit raises during unlock-with-credit
+    with patch("app.auditor.verify_citation", side_effect=_make_fake_verify):
+        a2 = client.post("/api/audit", data={"text": "1. 10.1038/1\n2. 10.1038/2\n3. 10.1038/3\n4. 10.1038/4"}, headers=h).json()
+    with patch("app.main.unlock_existing_audit", side_effect=RuntimeError("Upstream down")):
+        import pytest
+        with pytest.raises(RuntimeError):
+            client.post(f"/api/audit/{a2['audit_id']}/unlock-with-credit", headers=h)
+    me = client.get("/api/account/me", headers=h).json()["account"]
+    assert me["single_pass_credits"] == 1
+
+    # Webhook invoice.paid restores Pro after invoice.payment_failed downgrade
+    secret = "whsec_v018_test"
+    from app.main import settings as app_settings
+    wh_settings = Settings(**{**app_settings.__dict__, "stripe_webhook_secret": secret, "stripe_secret_key": "sk_test_x"})
+    store.update_account("v018_pro_01", tier="pro", stripe_customer_id="cus_v018", stripe_subscription_id="sub_v018")
+
+    def _sign_and_send(evt_obj):
+        raw = json.dumps(evt_obj).encode("utf-8")
+        ts = int(time.time())
+        sig = hmac.new(secret.encode("utf-8"), f"{ts}.{raw.decode('utf-8')}".encode("utf-8"), hashlib.sha256).hexdigest()
+        return billing.handle_stripe_webhook(raw, f"t={ts},v1={sig}", settings=wh_settings, store=store)
+
+    _sign_and_send({
+        "id": "evt_fail_cycle",
+        "type": "invoice.payment_failed",
+        "data": {"object": {"id": "in_1", "customer": "cus_v018", "billing_reason": "subscription_cycle", "metadata": {}}},
+    })
+    assert store.get_or_create_account("v018_pro_01")["tier"] == "free"
+
+    _sign_and_send({
+        "id": "evt_paid_recovery",
+        "type": "invoice.paid",
+        "data": {"object": {"id": "in_2", "customer": "cus_v018", "subscription": "sub_v018", "metadata": {}}},
+    })
+    assert store.get_or_create_account("v018_pro_01")["tier"] == "pro"
+
+    # DEMO_MANUSCRIPT_TEXT extracts all 4 distinct targets cleanly (Jumper, Vaswani, FakeAuthor Chimera, 10.9999, Retracted DOI without duplicate PMID)
+    demo_items = extract_citations_smart(DEMO_MANUSCRIPT_TEXT)
+    demo_by_id = {it["identifier"]: it for it in demo_items}
+    assert "10.1038/s41586-021-03819-2" in demo_by_id
+    assert demo_by_id["10.1038/s41586-021-03819-2"]["claimed_author"] == "Jumper"
+    assert demo_by_id["arXiv:1706.03762"]["claimed_author"] == "Vaswani"
+    assert "10.1038/nature14539" in demo_by_id and demo_by_id["10.1038/nature14539"]["claimed_author"] == "FakeAuthor"
+    assert "PMID:9500322" not in demo_by_id
+    assert demo_by_id["10.9999/hallucinated.synthetic.oncology.2026"]["claimed_author"] is None
+
+    # Clean .bib exporter produces unique citation keys on same-author same-year papers
+    b1 = _format_bibtex({"authors": ["Smith, J."], "title": "Clinical evaluation part one", "year": 2021, "doi": "10.1/a"})
+    b2 = _format_bibtex({"authors": ["Smith, J."], "title": "Clinical evaluation part two", "year": 2021, "doi": "10.1/b"})
+    exported = generate_clean_bibtex({
+        "audit_id": "aud_dedup",
+        "filename": "test.tex",
+        "integrity_score": 100.0,
+        "results": [
+            {"verdict": "VERIFIED", "registry": "Crossref", "bibtex": b1, "checks": {"metadata_compared": True}},
+            {"verdict": "VERIFIED", "registry": "Crossref", "bibtex": b2, "checks": {"metadata_compared": True}},
+        ],
+    })
+    assert exported.count("@article{smith2021clinical,") == 1
+    assert "@article{smith2021clinicalb," in exported
+
+
 
 

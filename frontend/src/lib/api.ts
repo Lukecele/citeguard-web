@@ -51,6 +51,53 @@ async function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+function formatApiErrorDetail(rawDetail: unknown, fallback: string): string {
+  if (typeof rawDetail === "string" && rawDetail.trim()) {
+    return rawDetail;
+  }
+  if (Array.isArray(rawDetail) && rawDetail.length > 0) {
+    const formatted = rawDetail
+      .map((item) => {
+        if (item && typeof item === "object") {
+          const rec = item as { loc?: unknown[]; msg?: string };
+          const loc = Array.isArray(rec.loc)
+            ? rec.loc.filter((p) => p !== "body" && p !== "query").join(".")
+            : "";
+          const msg = rec.msg ? String(rec.msg) : "Invalid value";
+          return loc ? `${loc}: ${msg}` : msg;
+        }
+        return String(item);
+      })
+      .filter(Boolean)
+      .join("; ");
+    if (formatted) return formatted;
+  }
+  if (rawDetail && typeof rawDetail === "object") {
+    return JSON.stringify(rawDetail);
+  }
+  return fallback;
+}
+
+async function readHttpError(resp: Response, prefix: string): Promise<ApiError> {
+  let detail = `${prefix} (${resp.status})`;
+  try {
+    const errBody = await resp.json();
+    detail = formatApiErrorDetail(errBody?.detail, detail);
+  } catch {
+    // keep status fallback
+  }
+  return new ApiError(detail, resp.status);
+}
+
 async function apiFetch<T>(
   path: string,
   init: RequestInit = {},
@@ -75,16 +122,7 @@ async function apiFetch<T>(
       }
 
       if (!resp.ok) {
-        let detail = `Request failed (${resp.status})`;
-        try {
-          const errBody = await resp.json();
-          if (errBody?.detail) {
-            detail = String(errBody.detail);
-          }
-        } catch {
-          // keep status fallback
-        }
-        throw new Error(detail);
+        throw await readHttpError(resp, "Request failed");
       }
       return (await resp.json()) as T;
     } catch (err) {
@@ -212,14 +250,7 @@ export async function downloadExportFile(auditId: string, kind: "bibtex" | "pdf"
         continue;
       }
       if (!resp.ok) {
-        let detail = `Export failed (${resp.status})`;
-        try {
-          const errBody = await resp.json();
-          if (errBody?.detail) detail = String(errBody.detail);
-        } catch {
-          // keep status fallback
-        }
-        throw new Error(detail);
+        throw await readHttpError(resp, "Export failed");
       }
       const blob = await resp.blob();
       const objUrl = URL.createObjectURL(blob);

@@ -272,8 +272,11 @@ def unlock_with_credit(
         return unlock_existing_audit(audit_id, unlock_source="pro", store=store) or {}
     if int(acct.get("single_pass_credits", 0)) < 1:
         raise HTTPException(status_code=402, detail="No Single Paper Pass credits available.")
+    unlocked = unlock_existing_audit(audit_id, unlock_source="single_pass", store=store)
+    if not unlocked or not unlocked.get("exports_unlocked"):
+        raise HTTPException(status_code=503, detail="Could not complete unlock verification; your pass credit was not consumed.")
     store.update_account(account_id, consume_credit=True)
-    return unlock_existing_audit(audit_id, unlock_source="single_pass", store=store) or {}
+    return unlocked
 
 
 @app.get("/api/audit/{audit_id}/export/bibtex")

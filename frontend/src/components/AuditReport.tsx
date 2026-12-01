@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   Award,
@@ -41,6 +41,13 @@ export default function AuditReport({
   const [exportLoading, setExportLoading] = useState<"bibtex" | "pdf" | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
+  useEffect(() => {
+    setFilter("ALL");
+    setExportError(null);
+    setCopiedId(null);
+    setCopiedJson(false);
+  }, [audit.audit_id]);
+
   const handleDownloadExport = async (kind: "bibtex" | "pdf") => {
     if (exportLoading) return;
     setExportLoading(kind);
@@ -54,9 +61,10 @@ export default function AuditReport({
     }
   };
 
-  const filteredResults = useMemo(() => {
-    if (filter === "ALL") return audit.results;
-    return audit.results.filter((r) => r.verdict === filter);
+  const indexedResults = useMemo(() => {
+    const withPos = audit.results.map((item, pos) => ({ item, pos }));
+    if (filter === "ALL") return withPos;
+    return withPos.filter(({ item }) => item.verdict === filter);
   }, [audit.results, filter]);
 
   const scoreColor =
@@ -66,10 +74,19 @@ export default function AuditReport({
         ? "text-amber-600"
         : "text-red-600";
 
+  const copyTextSafely = (text: string, onDone: () => void) => {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(onDone).catch(() => {});
+    }
+  };
+
   const copyBibtex = (key: string, bib: string) => {
-    navigator.clipboard.writeText(bib);
-    setCopiedId(key);
-    setTimeout(() => setCopiedId(null), 1800);
+    copyTextSafely(bib, () => {
+      setCopiedId(key);
+      setTimeout(() => {
+        setCopiedId((prev) => (prev === key ? null : prev));
+      }, 1800);
+    });
   };
 
   const canExport = Boolean(
@@ -164,7 +181,17 @@ export default function AuditReport({
               </>
             ) : (
               <>
-                {account && account.single_pass_credits > 0 ? (
+                {account?.tier === "pro" ? (
+                  <button
+                    type="button"
+                    onClick={onUnlockCredit}
+                    disabled={checkoutLoading !== null}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-60"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    {checkoutLoading === "credit" ? "Unlocking..." : "Unlock Full Audit (Pro Included)"}
+                  </button>
+                ) : account && account.single_pass_credits > 0 ? (
                   <button
                     type="button"
                     onClick={onUnlockCredit}
@@ -197,9 +224,10 @@ export default function AuditReport({
             <button
               type="button"
               onClick={() => {
-                navigator.clipboard.writeText(JSON.stringify(audit, null, 2));
-                setCopiedJson(true);
-                setTimeout(() => setCopiedJson(false), 1800);
+                copyTextSafely(JSON.stringify(audit, null, 2), () => {
+                  setCopiedJson(true);
+                  setTimeout(() => setCopiedJson(false), 1800);
+                });
               }}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
@@ -289,12 +317,23 @@ export default function AuditReport({
         <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-600">
           No DOIs, PubMed PMIDs, arXiv IDs, BibTeX entries, or reference lines were detected in this document.
         </div>
+      ) : indexedResults.length === 0 ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-600">
+          <p>No citations match the active filter.</p>
+          <button
+            type="button"
+            onClick={() => setFilter("ALL")}
+            className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+          >
+            Show all {audit.results.length} checked citations
+          </button>
+        </div>
       ) : (
         <div className="space-y-3">
-          {filteredResults.map((item, idx) => {
+          {indexedResults.map(({ item, pos }) => {
             const meta = getResultPresentation(item);
             const checkBadges = getCheckBadges(item);
-            const cardKey = `${audit.audit_id}_${idx}`;
+            const cardKey = `${audit.audit_id}_${pos}`;
             const hasChimeraDiff =
               item.verdict === "CHIMERA_MISMATCH" &&
               (item.claimed?.title || item.claimed?.author || item.claimed?.year) &&
@@ -307,7 +346,7 @@ export default function AuditReport({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-mono font-bold text-slate-400">#{idx + 1}</span>
+                    <span className="text-xs font-mono font-bold text-slate-400">#{pos + 1}</span>
                     <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-bold ${meta.badgeClass}`}>
                       <span className={`h-2 w-2 rounded-full ${meta.dotClass}`} />
                       {meta.label}
@@ -491,7 +530,19 @@ export default function AuditReport({
             )}
 
             <div className="mt-6 flex flex-wrap items-center gap-3">
-              {account && account.single_pass_credits > 0 ? (
+              {account?.tier === "pro" ? (
+                <button
+                  type="button"
+                  onClick={onUnlockCredit}
+                  disabled={checkoutLoading !== null}
+                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  {checkoutLoading === "credit"
+                    ? "Unlocking Audit..."
+                    : "Unlock Full Audit (Pro Included)"}
+                </button>
+              ) : account && account.single_pass_credits > 0 ? (
                 <button
                   type="button"
                   onClick={onUnlockCredit}
@@ -517,17 +568,19 @@ export default function AuditReport({
                 </button>
               )}
 
-              <button
-                type="button"
-                onClick={() => onUnlockCheckout("pro_monthly")}
-                disabled={checkoutLoading !== null}
-                className="inline-flex items-center gap-2 rounded-xl border border-slate-600 bg-slate-800 px-5 py-3 text-sm font-semibold text-white transition hover:bg-slate-700 disabled:opacity-60"
-              >
-                <Sparkles className="h-4 w-4 text-amber-300" />
-                {checkoutLoading === "pro_monthly"
-                  ? "Opening Checkout..."
-                  : "Go Pro Unlimited — €15/month"}
-              </button>
+              {account?.tier !== "pro" && (
+                <button
+                  type="button"
+                  onClick={() => onUnlockCheckout("pro_monthly")}
+                  disabled={checkoutLoading !== null}
+                  className="inline-flex items-center gap-2 rounded-xl border border-slate-600 bg-slate-800 px-5 py-3 text-sm font-semibold text-white transition hover:bg-slate-700 disabled:opacity-60"
+                >
+                  <Sparkles className="h-4 w-4 text-amber-300" />
+                  {checkoutLoading === "pro_monthly"
+                    ? "Opening Checkout..."
+                    : "Go Pro Unlimited — €15/month"}
+                </button>
+              )}
             </div>
           </div>
         </div>
