@@ -17,6 +17,7 @@ import pymupdf
 from citeguard_mcp.verifier import (
     _ARXIV_ID_CORE,
     _CORR_ARXIV_RE,
+    _LATEX_DOC_MARKER_RE,
     _NEXT_SECTION_HEADING_RE,
     _REF_HEADING_RE,
     ARXIV_REGEX,
@@ -34,14 +35,16 @@ from citeguard_mcp.verifier import (
     _mask_bibtex_and_thebibliography,
     _split_authors_and_title,
     extract_bibtex_entries,
+    extract_latex_cite_keys,
+    extract_structured_manager_entries,
     is_same_line_dual_id_alias,
     is_span_covered,
     parse_reference_line,
     strip_latex_comments,
 )
 
-SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".tex", ".bib", ".bbl", ".md", ".txt", ".zip"}
-_ZIP_TEXT_EXTENSIONS = {".tex", ".bib", ".bbl", ".md", ".txt"}
+SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".tex", ".bib", ".bbl", ".ris", ".nbib", ".enw", ".md", ".txt", ".zip"}
+_ZIP_TEXT_EXTENSIONS = {".tex", ".bib", ".bbl", ".ris", ".nbib", ".enw", ".md", ".txt"}
 
 _REF_STOP_HEADING_RE = re.compile(
     r"(?im)^\s*(?:#+\s*|\\section\*?\{)?(?:acknowledgements?|funding|author\s+contributions|competing\s+interests|additional\s+information|publisher[’']?s\s+note|open\s+access|appendix|supplementary(?:\s+information)?)\s*\}?\s*$"
@@ -187,10 +190,13 @@ def extract_text_from_upload(
     if ext == ".pdf":
         parts: list[str] = []
         link_uris: list[str] = []
+        image_pages = 0
         with pymupdf.open(stream=raw_bytes, filetype="pdf") as doc:
             page_count = len(doc)
             for page in doc:
                 parts.append(page.get_text("text"))
+                if page.get_images(full=False):
+                    image_pages += 1
                 for link in page.get_links():
                     uri = str(link.get("uri") or "").strip()
                     if any(
@@ -199,10 +205,16 @@ def extract_text_from_upload(
                     ):
                         link_uris.append(uri)
         combined = "\n".join(parts)
-        if page_count > 0 and len(combined.strip()) < 15 and not link_uris:
+        non_ws_chars = len(re.sub(r"\s+", "", combined))
+        word_count_4 = len(re.findall(r"[A-Za-z]{4,}", combined))
+        has_any_id = bool(DOI_REGEX.search(combined) or PMID_REGEX.search(combined) or ARXIV_REGEX.search(combined))
+        if page_count > 0 and not link_uris and (
+            len(combined.strip()) < 15
+            or (image_pages > 0 and not has_any_id and non_ws_chars < page_count * 20 and word_count_4 <= page_count)
+        ):
             raise ValueError(
                 "This PDF appears to be a scanned image without a selectable text layer. "
-                "Please upload a text-based PDF, DOCX, LaTeX (.tex/.bib/.zip), or Markdown file."
+                "Run OCR first, or upload a text-based PDF, DOCX, LaTeX (.tex/.bib/.zip), RIS (.ris), or PubMed (.nbib) file."
             )
         if link_uris:
             combined += "\n" + "\n".join(f"[PDF Link: {u}]" for u in dict.fromkeys(link_uris))
@@ -246,7 +258,7 @@ def extract_text_from_upload(
                     decoded = strip_latex_comments(decoded)
                 texts.append(decoded)
         if not texts:
-            raise ValueError("ZIP archive contains no readable .tex, .bib, .bbl, .md, or .txt files.")
+            raise ValueError("ZIP archive contains no readable .tex, .bib, .bbl, .ris, .nbib, .enw, .md, or .txt files.")
         return "\n\n".join(texts), "zip"
 
     text = _decode_text_bytes(raw_bytes)
@@ -289,15 +301,11 @@ def _parse_reference_line(ref_text: str, idx_label: str) -> dict[str, Any] | Non
 
 def extract_citations_smart(text: str) -> list[dict[str, Any]]:
     """
-    Extract citations cleanly from BibTeX, LaTeX (\\bibitem, \\cite, \\href, \\_),
-    Markdown, PDF/DOCX reference sections, unheaded Vancouver/APA lines, and inline prose citations.
+    Extract citations cleanly from BibTeX/BibLaTeX, RIS (.ris), PubMed (.nbib), EndNote (.enw),
+    LaTeX (\\bibitem, \\cite, \\parencite, \\cites, \\href, \\_), Markdown, PDF/DOCX reference sections,
+    unheaded Vancouver/APA lines, and inline prose citations.
     """
-    is_latex = bool(
-        re.search(
-            r"\\(?:documentclass|begin\{(?:document|thebibliography)\}|(?:sub)*section\*?\{|(?:no)?cite[tp]?\*?(?:\[[^\]]*\])*\{|bibitem\b)",
-            text,
-        )
-    )
+    is_latex = bool(_LATEX_DOC_MARKER_RE.search(text))
     work_text = strip_latex_comments(text) if is_latex else text
 
     extracted: list[dict[str, Any]] = []
@@ -309,9 +317,14 @@ def extract_citations_smart(text: str) -> list[dict[str, Any]]:
             seen.add(key)
             extracted.append(item)
 
-    # 1. Balanced-brace BibTeX entries
+    # 1. Balanced-brace BibTeX / BibLaTeX entries
     bib_entries, bib_keys = _extract_bibtex_entries(work_text)
     for entry in bib_entries:
+        _add(entry)
+
+    # 1b. Structured RIS (.ris), PubMed MEDLINE (.nbib), and EndNote (.enw) records
+    mgr_entries, mgr_spans = extract_structured_manager_entries(work_text, include_raw_context=True)
+    for entry in mgr_entries:
         _add(entry)
 
     # 2. LaTeX \bibitem{key} entries inside thebibliography
@@ -323,27 +336,27 @@ def extract_citations_smart(text: str) -> list[dict[str, Any]]:
         if parsed:
             _add(parsed)
 
-    # Flag orphan LaTeX \cite{missing_key} ONLY if a bibliography dictionary (.bib or \bibitem) exists in input
+    # Flag orphan LaTeX/natbib/biblatex cite keys ONLY if a bibliography dictionary (.bib or \bibitem) exists in input
     known_tex_keys = bib_keys | bibitem_keys
     if known_tex_keys:
         tex_no_comments = work_text if is_latex else strip_latex_comments(work_text)
-        for cm in _TEX_CITE_CMD_RE.finditer(tex_no_comments):
-            for raw_key in cm.group(1).split(","):
-                k = raw_key.strip()
-                if k and k.lower() not in known_tex_keys:
-                    _add(
-                        {
-                            "source_label": f"Orphan LaTeX \\cite{{{k}}}",
-                            "identifier": f"MISSING_BIBTEX_KEY:{k}",
-                            "claimed_title": None,
-                            "claimed_author": None,
-                            "claimed_year": None,
-                            "raw_context": cm.group(0),
-                        }
-                    )
+        for k, raw_snippet in extract_latex_cite_keys(tex_no_comments):
+            if k.lower() not in known_tex_keys:
+                _add(
+                    {
+                        "source_label": f"Orphan LaTeX \\cite{{{k}}}",
+                        "identifier": f"MISSING_BIBTEX_KEY:{k}",
+                        "claimed_title": None,
+                        "claimed_author": None,
+                        "claimed_year": None,
+                        "raw_context": raw_snippet,
+                    }
+                )
 
-    # Normalize LaTeX markup outside BibTeX/thebibliography blocks before scanning prose & reference lists
-    scan_text = _clean_latex_markup(_normalize_url_encoded_dois(_mask_bibtex_and_thebibliography(work_text)))
+    # Normalize LaTeX markup outside BibTeX/thebibliography/RIS/NBIB/ENW blocks before scanning prose & reference lists
+    scan_text = _clean_latex_markup(
+        _normalize_url_encoded_dois(_mask_bibtex_and_thebibliography(work_text, extra_spans=mgr_spans))
+    )
     covered_spans: list[tuple[int, int]] = []
     ref_section_spans: list[tuple[int, int]] = []
 

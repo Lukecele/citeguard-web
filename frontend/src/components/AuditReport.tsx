@@ -38,7 +38,7 @@ export default function AuditReport({
   const [filter, setFilter] = useState<FilterKey>("ALL");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copiedJson, setCopiedJson] = useState(false);
-  const [exportLoading, setExportLoading] = useState<"bibtex" | "pdf" | null>(null);
+  const [exportLoading, setExportLoading] = useState<"bibtex" | "ris" | "pdf" | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -48,7 +48,7 @@ export default function AuditReport({
     setCopiedJson(false);
   }, [audit.audit_id]);
 
-  const handleDownloadExport = async (kind: "bibtex" | "pdf") => {
+  const handleDownloadExport = async (kind: "bibtex" | "ris" | "pdf") => {
     if (exportLoading) return;
     setExportLoading(kind);
     setExportError(null);
@@ -166,7 +166,20 @@ export default function AuditReport({
                   ) : (
                     <FileCode2 className="h-4 w-4 text-emerald-700" />
                   )}
-                  {exportLoading === "bibtex" ? "Preparing .bib..." : "Download Clean .bib"}
+                  {exportLoading === "bibtex" ? "Preparing .bib..." : "Clean .bib"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadExport("ris")}
+                  disabled={exportLoading !== null}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60"
+                >
+                  {exportLoading === "ris" ? (
+                    <Loader2 className="h-4 w-4 animate-spin text-emerald-700" />
+                  ) : (
+                    <Download className="h-4 w-4 text-emerald-700" />
+                  )}
+                  {exportLoading === "ris" ? "Preparing .ris..." : "Clean .ris"}
                 </button>
                 <button
                   type="button"
@@ -218,7 +231,7 @@ export default function AuditReport({
                       ? "Redirecting..."
                       : isIncompletePreview
                         ? `Unlock ${audit.locked_citations} Unchecked & Exports (€7)`
-                        : "Unlock Clean .bib & PDF Certificate (€7)"}
+                        : "Unlock .bib / .ris & PDF Certificate (€7)"}
                   </button>
                 )}
               </>

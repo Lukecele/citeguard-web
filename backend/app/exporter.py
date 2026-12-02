@@ -7,7 +7,7 @@ import html
 from typing import Any
 
 import pymupdf
-from citeguard_mcp.verifier import deduplicate_bibtex_key
+from citeguard_mcp.verifier import _format_ris, deduplicate_bibtex_key
 
 
 def generate_clean_bibtex(audit: dict[str, Any]) -> str:
@@ -40,6 +40,27 @@ def generate_clean_bibtex(audit: dict[str, Any]) -> str:
             lines.append(f"% [{idx}] EXCLUDED — {verdict} ({src}): {issues}")
             lines.append("")
     return "\n".join(lines).rstrip() + "\n"
+
+
+def generate_clean_ris(audit: dict[str, Any]) -> str:
+    """Generate a clean Zotero/EndNote/Mendeley-compatible .ris export containing verified records."""
+    blocks: list[str] = []
+    audit_id = audit.get("audit_id") or ""
+    v_hash = audit.get("verification_hash") or ""
+    for idx, r in enumerate(audit.get("results") or [], start=1):
+        if r.get("verdict") != "VERIFIED":
+            continue
+        rec = r.get("record") or {}
+        ris_txt = r.get("ris") or (_format_ris(rec) if rec else "")
+        if not ris_txt:
+            continue
+        meta_compared = (r.get("checks") or {}).get("metadata_compared")
+        note_status = "ID-only" if meta_compared is False else "Metadata-verified"
+        note_line = f"N1  - CiteGuard #{idx} {note_status} via {r.get('registry') or 'Registry'} ({audit_id} {v_hash})".strip()
+        if "\nER  -" in ris_txt:
+            ris_txt = ris_txt.replace("\nER  -", f"\n{note_line}\nER  -", 1)
+        blocks.append(ris_txt)
+    return ("\n\n".join(blocks).rstrip() + "\n") if blocks else ""
 
 
 def _verdict_badge_html(verdict: str) -> str:

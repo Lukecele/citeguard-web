@@ -214,7 +214,7 @@ export default function AccountModal({
                     type="text"
                     value={stripeSessionId}
                     onChange={(e) => setStripeSessionId(e.target.value)}
-                    placeholder="Checkout Session ID (cs_live_...)"
+                    placeholder="Receipt # (1234-5678), Invoice #, or Session ID (cs_...)"
                     className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
                   />
                 </div>

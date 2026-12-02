@@ -976,6 +976,124 @@ def test_v019_stripe_rollback_bbl_zip_ownership_and_single_verify():
         assert s_nodoi.json()["verdict"] == "VERIFIED"
 
 
+def test_v020_scanned_pdf_ris_nbib_biblatex_async_jobs_and_receipt_restore():
+    import pymupdf
+    from app import billing
+    from app.extractor import extract_citations_smart, extract_text_from_uploads
+    from app.main import settings as app_settings
+    from app.store import get_store
+
+    client = TestClient(app)
+    store = get_store()
+
+    # 1. Multi-page scanned PDF containing embedded page images + page numbers ('Page 1'..'Page 4') is caught cleanly
+    scan_doc = pymupdf.open()
+    tiny_png = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+        b"\x00\x00\x03\x01\x01\x00\xc9\xfe\x92\xef\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    for page_num in range(1, 5):
+        pg = scan_doc.new_page()
+        pg.insert_image(pymupdf.Rect(36, 36, 500, 700), stream=tiny_png)
+        pg.insert_text((280, 780), f"{page_num}")
+    scan_bytes = scan_doc.tobytes()
+    scan_doc.close()
+
+    scan_resp = client.post(
+        "/api/audit",
+        files=[("files", ("scanned_thesis.pdf", scan_bytes, "application/pdf"))],
+        headers={"X-CiteGuard-Account": "scan_tester_v020"},
+    )
+    assert scan_resp.status_code == 400
+    assert "scanned image" in scan_resp.json()["detail"].lower()
+
+    # 2. RIS (.ris) + PubMed (.nbib) + biblatex (\parencite / \parencites / \nocite{*}) + Clean .ris export
+    ris_bytes = (
+        b"TY  - JOUR\n"
+        b"TI  - Highly accurate protein structure prediction with AlphaFold\n"
+        b"AU  - Jumper, John\n"
+        b"PY  - 2021\n"
+        b"DO  - 10.1038/s41586-021-03819-2\n"
+        b"ER  - \n"
+    )
+    tex_bytes = (
+        b"\\documentclass{article}\\begin{document}\n"
+        b"\\nocite{*}\n"
+        b"Cite \\parencite{af2021} and \\parencites{af2021}{ghost_biblatex_key}.\n"
+        b"\\end{document}\n"
+    )
+    bib_bytes = (
+        b"@online{af2021,\n"
+        b"  author = {Jumper, John},\n"
+        b"  title = {Highly accurate protein structure prediction with AlphaFold},\n"
+        b"  date = {2021-07-15},\n"
+        b"  doi = {10.1038/s41586-021-03819-2}\n"
+        b"}\n"
+    )
+    merged_txt, _, _ = extract_text_from_uploads([("main.tex", tex_bytes), ("refs.bib", bib_bytes), ("extra.ris", ris_bytes)])
+    smart_items = {it["identifier"]: it for it in extract_citations_smart(merged_txt)}
+    assert "10.1038/s41586-021-03819-2" in smart_items
+    assert "MISSING_BIBTEX_KEY:ghost_biblatex_key" in smart_items
+    assert "MISSING_BIBTEX_KEY:*" not in smart_items
+
+    # 3. Async Audit Job lifecycle + ownership isolation + Clean .ris export on Pro account
+    store.update_account("pro_job_owner_v020", tier="pro", stripe_customer_id="cus_rcpt_v020", email="buyer@example.org")
+    with patch("app.auditor.verify_citation", side_effect=_make_fake_verify):
+        job_start = client.post(
+            "/api/audit/jobs",
+            files=[("files", ("zotero.ris", ris_bytes, "application/x-research-info-systems"))],
+            headers={"X-CiteGuard-Account": "pro_job_owner_v020"},
+        )
+        assert job_start.status_code == 200
+        job_id = job_start.json()["job_id"]
+        assert job_start.json()["target_citations"] == 1
+
+        # Other account cannot read this job
+        intruder = client.get(f"/api/audit/jobs/{job_id}", headers={"X-CiteGuard-Account": "other_guest_999"})
+        assert intruder.status_code == 404
+
+        # Poll until completed
+        final_job = None
+        for _ in range(30):
+            poll_res = client.get(f"/api/audit/jobs/{job_id}", headers={"X-CiteGuard-Account": "pro_job_owner_v020"})
+            assert poll_res.status_code == 200
+            if poll_res.json()["status"] == "completed":
+                final_job = poll_res.json()
+                break
+            time.sleep(0.05)
+        assert final_job is not None
+        assert final_job["audit"]["verified_count"] == 1
+        completed_audit_id = final_job["audit_id"]
+
+    ris_exp = client.get(f"/api/audit/{completed_audit_id}/export/ris")
+    assert ris_exp.status_code == 200
+    assert "TY  - JOUR" in ris_exp.text
+    assert "10.1038/s41586-021-03819-2" in ris_exp.text
+    assert "CiteGuard #1" in ris_exp.text
+
+    # 4. Restore paid account using Stripe Receipt Number ('#1234-5678') + matching billing email
+    rcpt_settings = Settings(**{**app_settings.__dict__, "stripe_secret_key": "sk_test_rcpt"})
+    with patch("stripe.Customer.list", return_value={"data": [{"id": "cus_rcpt_v020", "email": "buyer@example.org"}]}), patch(
+        "stripe.Invoice.list", return_value={"data": []}
+    ), patch(
+        "stripe.Charge.list",
+        return_value={"data": [{"id": "ch_1", "paid": True, "receipt_number": "1234-5678", "payment_intent": "pi_1"}]},
+    ), patch(
+        "stripe.checkout.Session.list", return_value={"data": []}
+    ):
+        restored = billing.restore_from_stripe_session(
+            session_id="#1234-5678",
+            email="buyer@example.org",
+            settings=rcpt_settings,
+            store=store,
+        )
+    assert restored["account_id"] == "pro_job_owner_v020"
+    assert restored["tier"] == "pro"
+    assert restored["access_key"].startswith("cgk_")
+
+
+
 
 
 

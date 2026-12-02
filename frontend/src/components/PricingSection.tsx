@@ -91,7 +91,7 @@ export default function PricingSection({
               </li>
               <li className="flex items-start gap-2">
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-                Download clean normalized <code className="font-mono text-xs">.bib</code> file
+                Download clean normalized <code className="font-mono text-xs">.bib</code> &amp; <code className="font-mono text-xs">.ris</code> files
               </li>
               <li className="flex items-start gap-2">
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
@@ -145,7 +145,7 @@ export default function PricingSection({
               </li>
               <li className="flex items-start gap-2">
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-                Unlimited Clean <code className="font-mono text-xs">.bib</code> &amp; PDF Certificates
+                Unlimited Clean <code className="font-mono text-xs">.bib</code> / <code className="font-mono text-xs">.ris</code> &amp; PDF Certificates
               </li>
               <li className="flex items-start gap-2">
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />

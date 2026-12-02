@@ -5,7 +5,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   BookOpen,
+  Check,
   CheckCircle2,
+  Copy,
   Database,
   History,
   Info,
@@ -51,6 +53,12 @@ export default function HomePage() {
   const [accountModalOpen, setAccountModalOpen] = useState(false);
 
   const [loadingAudit, setLoadingAudit] = useState(false);
+  const [auditProgress, setAuditProgress] = useState<{
+    completed: number;
+    target: number;
+    total: number;
+  } | null>(null);
+  const [copiedBannerKey, setCopiedBannerKey] = useState(false);
   const [checkoutLoading, setCheckoutLoading] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ kind: "success" | "error" | "info"; text: string } | null>(null);
   const checkoutRedirectingRef = useRef(false);
@@ -200,9 +208,12 @@ export default function HomePage() {
 
   const handleRunAudit = async (files: File[], text: string) => {
     setLoadingAudit(true);
+    setAuditProgress(null);
     setBanner(null);
     try {
-      const report = await runAuditUpload(files, text);
+      const report = await runAuditUpload(files, text, (prog) => {
+        setAuditProgress(prog);
+      });
       setCurrentAudit(report);
       trackEvent("audit_completed", {
         file_format: report.file_format,
@@ -216,6 +227,7 @@ export default function HomePage() {
       });
     } finally {
       setLoadingAudit(false);
+      setAuditProgress(null);
     }
   };
 
@@ -384,7 +396,9 @@ export default function HomePage() {
           <p className="mx-auto mt-3 max-w-2xl text-sm text-slate-600 sm:text-base">
             Drop your <span className="font-mono font-semibold text-slate-800">.pdf</span>,{" "}
             <span className="font-mono font-semibold text-slate-800">.docx</span>,{" "}
-            <span className="font-mono font-semibold text-slate-800">.tex + .bib</span>, or{" "}
+            <span className="font-mono font-semibold text-slate-800">.tex + .bib</span>,{" "}
+            <span className="font-mono font-semibold text-slate-800">.ris</span> /{" "}
+            <span className="font-mono font-semibold text-slate-800">.nbib</span>, or{" "}
             <span className="font-mono font-semibold text-slate-800">.zip</span> (Overleaf) manuscript.
             CiteGuard flags broken DOIs, mismatched authors/titles/years, and retracted papers in seconds.
           </p>
@@ -393,7 +407,7 @@ export default function HomePage() {
         {/* Status Notification Banner */}
         {banner && (
           <div
-            className={`mb-6 flex items-center gap-2.5 rounded-xl border px-4 py-3 text-sm font-medium ${
+            className={`mb-6 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border px-4 py-3 text-sm font-medium ${
               banner.kind === "success"
                 ? "border-emerald-200 bg-emerald-50 text-emerald-900"
                 : banner.kind === "error"
@@ -401,14 +415,38 @@ export default function HomePage() {
                   : "border-slate-200 bg-white text-slate-800"
             }`}
           >
-            {banner.kind === "success" ? (
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-            ) : banner.kind === "error" ? (
-              <AlertCircle className="h-4 w-4 shrink-0" />
-            ) : (
-              <Info className="h-4 w-4 shrink-0" />
+            <div className="flex items-center gap-2.5">
+              {banner.kind === "success" ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+              ) : banner.kind === "error" ? (
+                <AlertCircle className="h-4 w-4 shrink-0" />
+              ) : (
+                <Info className="h-4 w-4 shrink-0" />
+              )}
+              <span>{banner.text}</span>
+            </div>
+            {banner.kind === "success" && account?.access_key && (
+              <div className="flex items-center gap-2">
+                <code className="rounded-md border border-emerald-200 bg-white px-2 py-1 font-mono text-xs text-slate-800">
+                  {account.access_key}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (navigator.clipboard?.writeText && account.access_key) {
+                      navigator.clipboard.writeText(account.access_key).then(() => {
+                        setCopiedBannerKey(true);
+                        setTimeout(() => setCopiedBannerKey(false), 1800);
+                      }).catch(() => {});
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+                >
+                  {copiedBannerKey ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedBannerKey ? "Key Copied" : "Save Access Key"}
+                </button>
+              </div>
             )}
-            <span>{banner.text}</span>
           </div>
         )}
 
@@ -463,6 +501,7 @@ export default function HomePage() {
             <UploadWorkbench
               loading={loadingAudit}
               freeLimit={freeLimit}
+              progress={auditProgress}
               onRunAudit={handleRunAudit}
               onRunDemo={handleRunDemo}
             />

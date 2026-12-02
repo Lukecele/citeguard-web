@@ -45,6 +45,7 @@ export interface CitationResult {
   issues?: string[];
   recommendation?: string;
   bibtex?: string;
+  ris?: string;
   apa?: string;
 }
 
@@ -114,6 +115,7 @@ export interface SearchLiteratureResult {
     targets?: string[];
   };
   bibtex?: string;
+  ris?: string;
   apa?: string;
 }
 
@@ -139,4 +141,16 @@ export interface RecentAuditSummary {
   exports_unlocked?: boolean;
   unlock_source?: string;
   created_at?: number;
+}
+
+export interface AuditJobStatus {
+  job_id: string;
+  status: "running" | "completed" | "failed";
+  filename: string;
+  total_citations: number;
+  target_citations: number;
+  completed_citations: number;
+  audit_id?: string | null;
+  audit?: AuditReportData | null;
+  error?: string | null;
 }

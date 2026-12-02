@@ -14,15 +14,17 @@ import {
 interface UploadWorkbenchProps {
   loading: boolean;
   freeLimit: number;
+  progress?: { completed: number; target: number; total: number } | null;
   onRunAudit: (files: File[], text: string) => Promise<void>;
   onRunDemo: () => Promise<void>;
 }
 
-const ACCEPTED = ".pdf,.docx,.tex,.bib,.bbl,.md,.txt,.zip";
+const ACCEPTED = ".pdf,.docx,.tex,.bib,.bbl,.ris,.nbib,.enw,.md,.txt,.zip";
 
 export default function UploadWorkbench({
   loading,
   freeLimit,
+  progress,
   onRunAudit,
   onRunDemo,
 }: UploadWorkbenchProps) {
@@ -142,6 +144,7 @@ export default function UploadWorkbench({
               Supports <span className="font-mono">.pdf</span>,{" "}
               <span className="font-mono">.docx</span>,{" "}
               <span className="font-mono">.tex + .bib</span>,{" "}
+              <span className="font-mono">.ris</span> / <span className="font-mono">.nbib</span>,{" "}
               <span className="font-mono">.zip</span> (Overleaf),{" "}
               <span className="font-mono">.md</span> · Free preview for first {freeLimit} citations
             </p>
@@ -162,6 +165,28 @@ export default function UploadWorkbench({
           className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/10"
         />
       </div>
+
+      {loading && progress && progress.target > 0 && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3">
+          <div className="flex items-center justify-between text-xs font-semibold text-emerald-950">
+            <span>
+              Verifying citations across 5 registries ({progress.completed} / {progress.target}
+              {progress.total > progress.target ? ` of ${progress.total} extracted` : ""})
+            </span>
+            <span className="font-mono">
+              {Math.min(100, Math.round((progress.completed / progress.target) * 100))}%
+            </span>
+          </div>
+          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-emerald-200/70">
+            <div
+              className="h-full rounded-full bg-emerald-600 transition-all duration-300"
+              style={{
+                width: `${Math.max(6, Math.min(100, Math.round((progress.completed / progress.target) * 100)))}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
         <button

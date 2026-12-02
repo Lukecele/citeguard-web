@@ -35,6 +35,8 @@ class Settings:
     stripe_pro_monthly_eur_cents: int
     supabase_url: str
     supabase_jwt_secret: str
+    resend_api_key: str = ""
+    email_from: str = ""
 
     @property
     def has_upstash(self) -> bool:
@@ -78,4 +80,6 @@ def get_settings() -> Settings:
         stripe_pro_monthly_eur_cents=int(os.getenv("STRIPE_PRO_MONTHLY_EUR_CENTS", "1500")),
         supabase_url=os.getenv("SUPABASE_URL", "").rstrip("/"),
         supabase_jwt_secret=os.getenv("SUPABASE_JWT_SECRET", "").strip(),
+        resend_api_key=os.getenv("RESEND_API_KEY", "").strip(),
+        email_from=os.getenv("CITEGUARD_EMAIL_FROM", "").strip(),
     )

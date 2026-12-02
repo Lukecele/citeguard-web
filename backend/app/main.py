@@ -18,7 +18,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from . import __version__
-from .auditor import DEMO_MANUSCRIPT_TEXT, _public_audit_view, run_document_audit, unlock_existing_audit, verify_single_smart
+from .auditor import (
+    DEMO_MANUSCRIPT_TEXT,
+    _public_audit_view,
+    get_audit_job_status,
+    run_document_audit,
+    start_async_audit_job,
+    unlock_existing_audit,
+    verify_single_smart,
+)
 from .billing import (
     confirm_checkout_session,
     create_checkout_session,
@@ -28,7 +36,7 @@ from .billing import (
 )
 from .cache import get_cache
 from .config import get_settings
-from .exporter import generate_clean_bibtex, generate_pdf_certificate
+from .exporter import generate_clean_bibtex, generate_clean_ris, generate_pdf_certificate
 from .extractor import extract_text_from_uploads
 from .store import get_store, sanitize_account
 
@@ -156,18 +164,11 @@ def get_account_profile(
     return {"account": _sanitize_account(acct), "recent_audits": audits}
 
 
-@app.post("/api/audit")
-async def create_audit(
-    request: Request,
-    file: UploadFile | None = File(default=None),
-    files: list[UploadFile] | None = File(default=None),
-    text: str | None = Form(default=None),
-    authorization: str | None = Header(default=None),
-    x_citeguard_account: str | None = Header(default=None),
-) -> dict[str, Any]:
-    _enforce_rate_limit(request)
-    account_id = _resolve_account_id(authorization, x_citeguard_account)
-
+async def _extract_audit_input(
+    files: list[UploadFile] | None,
+    file: UploadFile | None,
+    text: str | None,
+) -> tuple[str, str, str]:
     incoming: list[UploadFile] = []
     if files:
         incoming.extend(f for f in files if f and f.filename)
@@ -195,22 +196,68 @@ async def create_audit(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if text and text.strip():
             extracted_text = f"{extracted_text}\n{text.strip()}"
-    elif text and text.strip():
-        extracted_text = text.strip()
-        filename = "pasted-manuscript.txt"
-        fmt = "text"
-    else:
-        raise HTTPException(
-            status_code=400,
-            detail="Upload a PDF, DOCX, LaTeX (.tex/.bib/.zip), or Markdown file, or paste manuscript text.",
-        )
+        return extracted_text, filename, fmt
 
+    if text and text.strip():
+        return text.strip(), "pasted-manuscript.txt", "text"
+
+    raise HTTPException(
+        status_code=400,
+        detail="Upload a PDF, DOCX, LaTeX (.tex/.bib/.zip), RIS (.ris), PubMed (.nbib), or Markdown file, or paste manuscript text.",
+    )
+
+
+@app.post("/api/audit")
+async def create_audit(
+    request: Request,
+    file: UploadFile | None = File(default=None),
+    files: list[UploadFile] | None = File(default=None),
+    text: str | None = Form(default=None),
+    authorization: str | None = Header(default=None),
+    x_citeguard_account: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _enforce_rate_limit(request)
+    account_id = _resolve_account_id(authorization, x_citeguard_account)
+    extracted_text, filename, fmt = await _extract_audit_input(files, file, text)
     return run_document_audit(
         text=extracted_text,
         filename=filename,
         file_format=fmt,
         account_id=account_id,
     )
+
+
+@app.post("/api/audit/jobs")
+async def create_audit_job(
+    request: Request,
+    file: UploadFile | None = File(default=None),
+    files: list[UploadFile] | None = File(default=None),
+    text: str | None = Form(default=None),
+    authorization: str | None = Header(default=None),
+    x_citeguard_account: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _enforce_rate_limit(request)
+    account_id = _resolve_account_id(authorization, x_citeguard_account)
+    extracted_text, filename, fmt = await _extract_audit_input(files, file, text)
+    return start_async_audit_job(
+        text=extracted_text,
+        filename=filename,
+        file_format=fmt,
+        account_id=account_id,
+    )
+
+
+@app.get("/api/audit/jobs/{job_id}")
+def poll_audit_job(
+    job_id: str,
+    authorization: str | None = Header(default=None),
+    x_citeguard_account: str | None = Header(default=None),
+) -> dict[str, Any]:
+    account_id = _resolve_account_id(authorization, x_citeguard_account)
+    job = get_audit_job_status(job_id, account_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Audit job not found.")
+    return job
 
 
 @app.post("/api/audit/demo")
@@ -294,6 +341,24 @@ def export_audit_bibtex(audit_id: str) -> Response:
         content=bib,
         media_type="application/x-bibtex; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{audit_id}_verified.bib"'},
+    )
+
+
+@app.get("/api/audit/{audit_id}/export/ris")
+def export_audit_ris(audit_id: str) -> Response:
+    audit = get_store().get_audit(audit_id)
+    if not audit:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    if not _has_export_access(audit):
+        raise HTTPException(
+            status_code=402,
+            detail="Unlock exports (€7 Single Paper Pass or Pro) to download complete verified .ris.",
+        )
+    ris = generate_clean_ris(audit)
+    return Response(
+        content=ris,
+        media_type="application/x-research-info-systems; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{audit_id}_verified.ris"'},
     )
 
 

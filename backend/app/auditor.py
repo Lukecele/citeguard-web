@@ -11,6 +11,7 @@ import time
 import urllib.parse
 import urllib.request
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 from citeguard_mcp.verifier import (
@@ -594,6 +595,8 @@ def run_document_audit(
     account_id: str,
     max_workers: int = 6,
     force_unlock: bool = False,
+    pre_extracted_items: list[dict[str, Any]] | None = None,
+    progress_callback: Callable[[int, int, int], None] | None = None,
     settings: Settings | None = None,
     cache: CacheService | None = None,
     store: AuditStore | None = None,
@@ -605,7 +608,7 @@ def run_document_audit(
 
     acct = s.get_or_create_account(account_id)
     is_pro = acct.get("tier") == "pro"
-    items = extract_citations_smart(text)
+    items = pre_extracted_items if pre_extracted_items is not None else extract_citations_smart(text)
     total = len(items)
 
     unlimited = force_unlock or is_pro or total <= cfg.free_citation_limit
@@ -617,8 +620,23 @@ def run_document_audit(
     started = time.perf_counter()
     results: list[dict[str, Any]] = []
     if active_items:
+        ordered_results: list[dict[str, Any] | None] = [None] * len(active_items)
+        completed_count = 0
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
-            results = list(pool.map(lambda it: verify_item_cached(it, cache=c), active_items))
+            future_to_idx = {
+                pool.submit(verify_item_cached, it, cache=c): idx
+                for idx, it in enumerate(active_items)
+            }
+            for fut in concurrent.futures.as_completed(future_to_idx):
+                idx = future_to_idx[fut]
+                ordered_results[idx] = fut.result()
+                completed_count += 1
+                if progress_callback is not None:
+                    try:
+                        progress_callback(completed_count, len(active_items), total)
+                    except Exception:
+                        pass
+        results = [r for r in ordered_results if r is not None]
     elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
 
     stats = _compute_stats(results, total)
@@ -732,3 +750,168 @@ def _public_audit_view(audit: dict[str, Any]) -> dict[str, Any]:
     view.pop("pending_items", None)
     view.pop("account_id", None)
     return view
+
+
+JOB_TTL_SECONDS = 3600
+
+
+def _public_job_view(job: dict[str, Any]) -> dict[str, Any]:
+    view = dict(job)
+    view.pop("account_id", None)
+    return view
+
+
+def start_async_audit_job(
+    *,
+    text: str,
+    filename: str,
+    file_format: str,
+    account_id: str,
+    max_workers: int = 6,
+    settings: Settings | None = None,
+    cache: CacheService | None = None,
+    store: AuditStore | None = None,
+) -> dict[str, Any]:
+    """Start a background citation audit job with live progress state in Upstash/memory cache."""
+    cfg = settings or get_settings()
+    c = cache or get_cache()
+    s = store or get_store()
+
+    acct = s.get_or_create_account(account_id)
+    is_pro = acct.get("tier") == "pro"
+    items = extract_citations_smart(text)
+    total = len(items)
+    unlimited = is_pro or total <= cfg.free_citation_limit
+    target = total if unlimited else min(total, cfg.free_citation_limit)
+
+    job_id = f"job_{uuid.uuid4().hex[:20]}"
+    job_key = f"cg:job:{job_id}"
+
+    if target == 0:
+        report = run_document_audit(
+            text=text,
+            filename=filename,
+            file_format=file_format,
+            account_id=account_id,
+            pre_extracted_items=items,
+            settings=cfg,
+            cache=c,
+            store=s,
+        )
+        done_payload = {
+            "job_id": job_id,
+            "account_id": acct["account_id"],
+            "status": "completed",
+            "filename": filename,
+            "total_citations": 0,
+            "target_citations": 0,
+            "completed_citations": 0,
+            "audit_id": report["audit_id"],
+            "audit": report,
+            "error": None,
+        }
+        c.set_json(job_key, done_payload, ttl_seconds=JOB_TTL_SECONDS)
+        return _public_job_view(done_payload)
+
+    init_payload: dict[str, Any] = {
+        "job_id": job_id,
+        "account_id": acct["account_id"],
+        "status": "running",
+        "filename": filename,
+        "total_citations": total,
+        "target_citations": target,
+        "completed_citations": 0,
+        "audit_id": None,
+        "audit": None,
+        "error": None,
+    }
+    c.set_json(job_key, init_payload, ttl_seconds=JOB_TTL_SECONDS)
+
+    last_flush = [0.0]
+
+    def _on_progress(completed: int, target_count: int, total_count: int) -> None:
+        now = time.monotonic()
+        if completed < target_count and (now - last_flush[0]) < 0.75:
+            return
+        last_flush[0] = now
+        c.set_json(
+            job_key,
+            {
+                "job_id": job_id,
+                "account_id": acct["account_id"],
+                "status": "running",
+                "filename": filename,
+                "total_citations": total_count,
+                "target_citations": target_count,
+                "completed_citations": completed,
+                "audit_id": None,
+                "audit": None,
+                "error": None,
+            },
+            ttl_seconds=JOB_TTL_SECONDS,
+        )
+
+    def _worker() -> None:
+        try:
+            report = run_document_audit(
+                text=text,
+                filename=filename,
+                file_format=file_format,
+                account_id=acct["account_id"],
+                max_workers=max_workers,
+                pre_extracted_items=items,
+                progress_callback=_on_progress,
+                settings=cfg,
+                cache=c,
+                store=s,
+            )
+            c.set_json(
+                job_key,
+                {
+                    "job_id": job_id,
+                    "account_id": acct["account_id"],
+                    "status": "completed",
+                    "filename": filename,
+                    "total_citations": total,
+                    "target_citations": target,
+                    "completed_citations": target,
+                    "audit_id": report["audit_id"],
+                    "audit": report,
+                    "error": None,
+                },
+                ttl_seconds=JOB_TTL_SECONDS,
+            )
+        except Exception as exc:
+            c.set_json(
+                job_key,
+                {
+                    "job_id": job_id,
+                    "account_id": acct["account_id"],
+                    "status": "failed",
+                    "filename": filename,
+                    "total_citations": total,
+                    "target_citations": target,
+                    "completed_citations": 0,
+                    "audit_id": None,
+                    "audit": None,
+                    "error": str(exc) or "Background audit job failed.",
+                },
+                ttl_seconds=JOB_TTL_SECONDS,
+            )
+
+    threading.Thread(target=_worker, name=f"cg-{job_id}", daemon=True).start()
+    return _public_job_view(init_payload)
+
+
+def get_audit_job_status(
+    job_id: str,
+    account_id: str,
+    *,
+    cache: CacheService | None = None,
+) -> dict[str, Any] | None:
+    """Return current progress/result for an async audit job owned by `account_id`."""
+    c = cache or get_cache()
+    job = c.get_json(f"cg:job:{job_id}")
+    if not isinstance(job, dict) or job.get("account_id") != account_id:
+        return None
+    return _public_job_view(job)
