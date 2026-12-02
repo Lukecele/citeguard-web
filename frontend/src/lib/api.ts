@@ -161,6 +161,53 @@ function buildAuditFormData(files: File[], text: string): FormData {
   return formData;
 }
 
+async function pollAuditJobToReport(
+  job: AuditJobStatus,
+  onProgress?: (progress: { completed: number; target: number; total: number }) => void
+): Promise<AuditReportData> {
+  if (onProgress) {
+    onProgress({
+      completed: job.completed_citations,
+      target: job.target_citations,
+      total: job.total_citations,
+    });
+  }
+  if (job.status === "completed") {
+    if (job.audit) return job.audit;
+    if (job.audit_id) return fetchAuditById(job.audit_id);
+    throw new Error("Audit completed without report payload.");
+  }
+  if (job.status === "failed") {
+    throw new Error(job.error || "Audit failed.");
+  }
+
+  const maxPolls = 360; // up to ~5 minutes for 300+ citation PhD theses
+  for (let i = 0; i < maxPolls; i++) {
+    await sleep(850);
+    const cur = await apiFetch<AuditJobStatus>(
+      `/api/audit/jobs/${encodeURIComponent(job.job_id)}`,
+      {},
+      { retries: 3, retryDelayMs: 2500 }
+    );
+    if (onProgress) {
+      onProgress({
+        completed: cur.completed_citations,
+        target: cur.target_citations,
+        total: cur.total_citations,
+      });
+    }
+    if (cur.status === "completed") {
+      if (cur.audit) return cur.audit;
+      if (cur.audit_id) return fetchAuditById(cur.audit_id);
+      throw new Error("Audit completed without report payload.");
+    }
+    if (cur.status === "failed") {
+      throw new Error(cur.error || "Background citation audit failed.");
+    }
+  }
+  throw new Error("Audit timed out while waiting for upstream registries. Please retry.");
+}
+
 export async function runAuditUpload(
   files: File[],
   text: string,
@@ -171,45 +218,7 @@ export async function runAuditUpload(
       method: "POST",
       body: buildAuditFormData(files, text),
     });
-    if (onProgress) {
-      onProgress({
-        completed: job.completed_citations,
-        target: job.target_citations,
-        total: job.total_citations,
-      });
-    }
-    if (job.status === "completed" && job.audit) {
-      return job.audit;
-    }
-    if (job.status === "failed") {
-      throw new Error(job.error || "Audit failed.");
-    }
-
-    const maxPolls = 360; // up to ~5 minutes for 300+ citation PhD theses
-    for (let i = 0; i < maxPolls; i++) {
-      await sleep(850);
-      const cur = await apiFetch<AuditJobStatus>(
-        `/api/audit/jobs/${encodeURIComponent(job.job_id)}`,
-        {},
-        { retries: 3, retryDelayMs: 2500 }
-      );
-      if (onProgress) {
-        onProgress({
-          completed: cur.completed_citations,
-          target: cur.target_citations,
-          total: cur.total_citations,
-        });
-      }
-      if (cur.status === "completed") {
-        if (cur.audit) return cur.audit;
-        if (cur.audit_id) return fetchAuditById(cur.audit_id);
-        throw new Error("Audit completed without report payload.");
-      }
-      if (cur.status === "failed") {
-        throw new Error(cur.error || "Background citation audit failed.");
-      }
-    }
-    throw new Error("Audit timed out while waiting for upstream registries. Please retry.");
+    return await pollAuditJobToReport(job, onProgress);
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) {
       return apiFetch<AuditReportData>("/api/audit", {
@@ -229,10 +238,24 @@ export async function fetchAuditById(auditId: string): Promise<AuditReportData> 
   return apiFetch<AuditReportData>(`/api/audit/${encodeURIComponent(auditId)}`);
 }
 
-export async function unlockAuditWithCredit(auditId: string): Promise<AuditReportData> {
-  return apiFetch<AuditReportData>(`/api/audit/${encodeURIComponent(auditId)}/unlock-with-credit`, {
-    method: "POST",
-  });
+export async function unlockAuditWithCredit(
+  auditId: string,
+  onProgress?: (progress: { completed: number; target: number; total: number }) => void
+): Promise<AuditReportData> {
+  try {
+    const job = await apiFetch<AuditJobStatus>(
+      `/api/audit/${encodeURIComponent(auditId)}/unlock-job`,
+      { method: "POST" }
+    );
+    return await pollAuditJobToReport(job, onProgress);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) {
+      return apiFetch<AuditReportData>(`/api/audit/${encodeURIComponent(auditId)}/unlock-with-credit`, {
+        method: "POST",
+      });
+    }
+    throw err;
+  }
 }
 
 export async function verifySingleCitation(payload: {

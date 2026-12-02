@@ -689,7 +689,8 @@ def unlock_existing_audit(
     *,
     unlock_source: str,
     owner_account_id: str | None = None,
-    max_workers: int = 6,
+    max_workers: int = 8,
+    progress_callback: Callable[[int, int, int], None] | None = None,
     cache: CacheService | None = None,
     store: AuditStore | None = None,
 ) -> dict[str, Any] | None:
@@ -713,8 +714,24 @@ def unlock_existing_audit(
     pending = audit.get("pending_items") or []
     extra_results: list[dict[str, Any]] = []
     if pending:
+        ordered_extra: list[dict[str, Any] | None] = [None] * len(pending)
+        completed_count = 0
+        total_all = max(len(audit.get("results") or []) + len(pending), int(audit.get("total_citations", 0)))
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
-            extra_results = list(pool.map(lambda it: verify_item_cached(it, cache=c), pending))
+            future_to_idx = {
+                pool.submit(verify_item_cached, it, cache=c): idx
+                for idx, it in enumerate(pending)
+            }
+            for fut in concurrent.futures.as_completed(future_to_idx):
+                idx = future_to_idx[fut]
+                ordered_extra[idx] = fut.result()
+                completed_count += 1
+                if progress_callback is not None:
+                    try:
+                        progress_callback(completed_count, len(pending), total_all)
+                    except Exception:
+                        pass
+        extra_results = [r for r in ordered_extra if r is not None]
 
     all_results = list(audit.get("results") or []) + extra_results
     total_count = max(len(all_results), int(audit.get("total_citations", 0)))
@@ -876,7 +893,7 @@ def start_async_audit_job(
                     "target_citations": target,
                     "completed_citations": target,
                     "audit_id": report["audit_id"],
-                    "audit": report,
+                    "audit": report if total <= 50 else None,
                     "error": None,
                 },
                 ttl_seconds=JOB_TTL_SECONDS,
@@ -915,3 +932,145 @@ def get_audit_job_status(
     if not isinstance(job, dict) or job.get("account_id") != account_id:
         return None
     return _public_job_view(job)
+
+
+def start_async_unlock_job(
+    *,
+    audit_id: str,
+    account_id: str,
+    unlock_source: str,
+    consume_credit: bool = False,
+    max_workers: int = 8,
+    cache: CacheService | None = None,
+    store: AuditStore | None = None,
+) -> dict[str, Any] | None:
+    """Unlock pending citations of an existing audit asynchronously with live progress updates."""
+    c = cache or get_cache()
+    s = store or get_store()
+    audit = s.get_audit(audit_id)
+    if not audit:
+        return None
+
+    pending = audit.get("pending_items") or []
+    filename = str(audit.get("filename") or "manuscript")
+    total = int(audit.get("total_citations", 0))
+    target = len(pending)
+    job_id = f"job_{uuid.uuid4().hex[:20]}"
+    job_key = f"cg:job:{job_id}"
+
+    if target == 0:
+        unlocked = unlock_existing_audit(
+            audit_id,
+            unlock_source=unlock_source,
+            owner_account_id=account_id,
+            cache=c,
+            store=s,
+        )
+        if not unlocked or not unlocked.get("exports_unlocked"):
+            return None
+        if consume_credit:
+            s.update_account(account_id, consume_credit=True)
+        done_payload = {
+            "job_id": job_id,
+            "account_id": account_id,
+            "status": "completed",
+            "filename": filename,
+            "total_citations": total,
+            "target_citations": 0,
+            "completed_citations": 0,
+            "audit_id": audit_id,
+            "audit": unlocked if total <= 50 else None,
+            "error": None,
+        }
+        c.set_json(job_key, done_payload, ttl_seconds=JOB_TTL_SECONDS)
+        return _public_job_view(done_payload)
+
+    init_payload: dict[str, Any] = {
+        "job_id": job_id,
+        "account_id": account_id,
+        "status": "running",
+        "filename": filename,
+        "total_citations": total,
+        "target_citations": target,
+        "completed_citations": 0,
+        "audit_id": audit_id,
+        "audit": None,
+        "error": None,
+    }
+    c.set_json(job_key, init_payload, ttl_seconds=JOB_TTL_SECONDS)
+
+    last_flush = [0.0]
+
+    def _on_progress(completed: int, target_count: int, total_count: int) -> None:
+        now = time.monotonic()
+        if completed < target_count and (now - last_flush[0]) < 0.75:
+            return
+        last_flush[0] = now
+        c.set_json(
+            job_key,
+            {
+                "job_id": job_id,
+                "account_id": account_id,
+                "status": "running",
+                "filename": filename,
+                "total_citations": total_count,
+                "target_citations": target_count,
+                "completed_citations": completed,
+                "audit_id": audit_id,
+                "audit": None,
+                "error": None,
+            },
+            ttl_seconds=JOB_TTL_SECONDS,
+        )
+
+    def _worker() -> None:
+        try:
+            unlocked = unlock_existing_audit(
+                audit_id,
+                unlock_source=unlock_source,
+                owner_account_id=account_id,
+                max_workers=max_workers,
+                progress_callback=_on_progress,
+                cache=c,
+                store=s,
+            )
+            if not unlocked or not unlocked.get("exports_unlocked"):
+                raise RuntimeError("Could not complete unlock verification; your pass credit was not consumed.")
+            if consume_credit:
+                s.update_account(account_id, consume_credit=True)
+            c.set_json(
+                job_key,
+                {
+                    "job_id": job_id,
+                    "account_id": account_id,
+                    "status": "completed",
+                    "filename": filename,
+                    "total_citations": total,
+                    "target_citations": target,
+                    "completed_citations": target,
+                    "audit_id": audit_id,
+                    "audit": unlocked if total <= 50 else None,
+                    "error": None,
+                },
+                ttl_seconds=JOB_TTL_SECONDS,
+            )
+        except Exception as exc:
+            c.set_json(
+                job_key,
+                {
+                    "job_id": job_id,
+                    "account_id": account_id,
+                    "status": "failed",
+                    "filename": filename,
+                    "total_citations": total,
+                    "target_citations": target,
+                    "completed_citations": 0,
+                    "audit_id": audit_id,
+                    "audit": None,
+                    "error": str(exc) or "Background unlock failed.",
+                },
+                ttl_seconds=JOB_TTL_SECONDS,
+            )
+
+    threading.Thread(target=_worker, name=f"cg-ul-{job_id}", daemon=True).start()
+    return _public_job_view(init_payload)

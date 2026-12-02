@@ -24,6 +24,7 @@ from .auditor import (
     get_audit_job_status,
     run_document_audit,
     start_async_audit_job,
+    start_async_unlock_job,
     unlock_existing_audit,
     verify_single_smart,
 )
@@ -324,6 +325,53 @@ def unlock_with_credit(
         raise HTTPException(status_code=503, detail="Could not complete unlock verification; your pass credit was not consumed.")
     store.update_account(account_id, consume_credit=True)
     return unlocked
+
+
+@app.post("/api/audit/{audit_id}/unlock-job")
+def unlock_with_credit_job(
+    audit_id: str,
+    authorization: str | None = Header(default=None),
+    x_citeguard_account: str | None = Header(default=None),
+) -> dict[str, Any]:
+    account_id = _resolve_account_id(authorization, x_citeguard_account)
+    store = get_store()
+    acct = store.get_or_create_account(account_id)
+    audit = store.get_audit(audit_id)
+    if not audit:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    if _has_export_access(audit):
+        return {
+            "job_id": f"job_done_{audit_id[-8:]}",
+            "status": "completed",
+            "filename": audit.get("filename") or "manuscript",
+            "total_citations": int(audit.get("total_citations", 0)),
+            "target_citations": 0,
+            "completed_citations": 0,
+            "audit_id": audit_id,
+            "audit": _public_audit_view(audit),
+            "error": None,
+        }
+    if acct.get("tier") == "pro":
+        job = start_async_unlock_job(
+            audit_id=audit_id,
+            account_id=account_id,
+            unlock_source="pro",
+            consume_credit=False,
+            store=store,
+        )
+    elif int(acct.get("single_pass_credits", 0)) >= 1:
+        job = start_async_unlock_job(
+            audit_id=audit_id,
+            account_id=account_id,
+            unlock_source="single_pass",
+            consume_credit=True,
+            store=store,
+        )
+    else:
+        raise HTTPException(status_code=402, detail="No Single Paper Pass credits available.")
+    if not job:
+        raise HTTPException(status_code=503, detail="Could not start unlock job; your pass credit was not consumed.")
+    return job
 
 
 @app.get("/api/audit/{audit_id}/export/bibtex")

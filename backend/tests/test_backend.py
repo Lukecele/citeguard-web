@@ -1092,6 +1092,38 @@ def test_v020_scanned_pdf_ris_nbib_biblatex_async_jobs_and_receipt_restore():
     assert restored["tier"] == "pro"
     assert restored["access_key"].startswith("cgk_")
 
+    # 5. Async unlock job (/api/audit/{id}/unlock-job) verifies pending citations and consumes 1 Pass credit only on success
+    many_dois = "\n".join(f"{i}. 10.1038/unlock_job_{i}" for i in range(1, 20))
+    with patch("app.auditor.verify_citation", side_effect=_make_fake_verify):
+        locked_rep = client.post(
+            "/api/audit",
+            data={"text": many_dois},
+            headers={"X-CiteGuard-Account": "pass_holder_v021"},
+        ).json()
+        assert locked_rep["locked_citations"] == 16
+        store.update_account("pass_holder_v021", add_credits=1)
+
+        ul_job = client.post(
+            f"/api/audit/{locked_rep['audit_id']}/unlock-job",
+            headers={"X-CiteGuard-Account": "pass_holder_v021"},
+        )
+        assert ul_job.status_code == 200
+        ul_jid = ul_job.json()["job_id"]
+        assert ul_job.json()["target_citations"] == 16
+
+        ul_done = None
+        for _ in range(30):
+            pr = client.get(f"/api/audit/jobs/{ul_jid}", headers={"X-CiteGuard-Account": "pass_holder_v021"})
+            assert pr.status_code == 200
+            if pr.json()["status"] == "completed":
+                ul_done = pr.json()
+                break
+            time.sleep(0.05)
+        assert ul_done is not None
+        assert ul_done["audit"]["audited_citations"] == 19
+        assert ul_done["audit"]["exports_unlocked"] is True
+        assert store.get_or_create_account("pass_holder_v021")["single_pass_credits"] == 0
+
 
 
 

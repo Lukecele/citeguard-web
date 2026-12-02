@@ -150,7 +150,19 @@ export default function HomePage() {
       } catch {
         sessionId = null;
       }
-      if (!sessionId) return;
+      if (!sessionId) {
+        if (auditId) {
+          void fetchAuditById(auditId)
+            .then((loaded) => {
+              setCurrentAudit(loaded);
+              window.history.replaceState({}, "", window.location.pathname);
+            })
+            .catch(() => {
+              setBanner({ kind: "info", text: "That saved audit report could not be found or has expired." });
+            });
+        }
+        return;
+      }
     } else {
       return;
     }
@@ -273,7 +285,14 @@ export default function HomePage() {
     if (!currentAudit) return;
     setCheckoutLoading("credit");
     try {
-      const unlocked = await unlockAuditWithCredit(currentAudit.audit_id);
+      const unlocked = await unlockAuditWithCredit(currentAudit.audit_id, (prog) => {
+        if (prog.target > 0) {
+          setBanner({
+            kind: "info",
+            text: `Unlocking remaining citations (${prog.completed} / ${prog.target} checked)...`,
+          });
+        }
+      });
       setCurrentAudit(unlocked);
       setBanner({
         kind: "success",
