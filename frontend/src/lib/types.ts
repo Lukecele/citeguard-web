@@ -12,6 +12,7 @@ export interface CitationRecord {
   arxiv_id?: string | null;
   title?: string;
   authors?: string[];
+  authors_total?: number;
   year?: number | null;
   journal?: string | null;
   url?: string | null;

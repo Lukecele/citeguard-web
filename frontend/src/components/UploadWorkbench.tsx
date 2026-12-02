@@ -107,10 +107,12 @@ export default function UploadWorkbench({
               {selectedFiles.map((f, idx) => (
                 <div
                   key={`${f.name}-${idx}`}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-2.5 py-1 text-xs shadow-2xs"
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-2.5 py-1 text-xs shadow-2xs"
                 >
-                  <span className="font-semibold text-slate-900">{f.name}</span>
-                  <span className="font-mono text-slate-500">{(f.size / 1024).toFixed(1)} KB</span>
+                  <span className="max-w-[200px] truncate font-semibold text-slate-900 sm:max-w-[300px]">
+                    {f.name}
+                  </span>
+                  <span className="shrink-0 font-mono text-slate-500">{(f.size / 1024).toFixed(1)} KB</span>
                   <button
                     type="button"
                     onClick={(e) => {

@@ -540,6 +540,42 @@ def verify_single_smart(
     return verify_item_cached(item, cache=cache)
 
 
+def _compact_result_for_storage(res: dict[str, Any]) -> dict[str, Any]:
+    """Keep huge consortium papers (e.g. TCGA/ENCODE with 1,000+ authors) safely below Upstash 1 MB key limits."""
+    rec = res.get("record")
+    if isinstance(rec, dict):
+        authors = rec.get("authors")
+        if isinstance(authors, list) and len(authors) > 20:
+            compact_rec = dict(rec)
+            compact_rec["authors_total"] = len(authors)
+            compact_rec["authors"] = authors[:15]
+            res = dict(res)
+            res["record"] = compact_rec
+            if isinstance(res.get("bibtex"), str) and len(res["bibtex"]) > 2200:
+                short_auth = " and ".join(str(a) for a in authors[:15]) + " and others"
+                res["bibtex"] = re.sub(
+                    r"(  author = \{)[^\n]+(\},)",
+                    rf"\g<1>{short_auth}\g<2>",
+                    res["bibtex"],
+                    count=1,
+                )
+            if isinstance(res.get("ris"), str) and len(res["ris"]) > 2200:
+                ris_lines = res["ris"].splitlines()
+                kept: list[str] = []
+                au_seen = 0
+                for ln in ris_lines:
+                    if ln.startswith("AU  - "):
+                        au_seen += 1
+                        if au_seen <= 15:
+                            kept.append(ln)
+                        elif au_seen == 16:
+                            kept.append(f"AU  - et al. (+{len(authors) - 15} consortium authors)")
+                    else:
+                        kept.append(ln)
+                res["ris"] = "\n".join(kept)
+    return res
+
+
 def _compute_stats(results: list[dict[str, Any]], total_extracted: int) -> dict[str, Any]:
     audited = len(results)
     verified_count = sum(1 for r in results if r.get("verdict") == "VERIFIED")
@@ -629,7 +665,7 @@ def run_document_audit(
             }
             for fut in concurrent.futures.as_completed(future_to_idx):
                 idx = future_to_idx[fut]
-                ordered_results[idx] = fut.result()
+                ordered_results[idx] = _compact_result_for_storage(fut.result())
                 completed_count += 1
                 if progress_callback is not None:
                     try:
@@ -724,7 +760,7 @@ def unlock_existing_audit(
             }
             for fut in concurrent.futures.as_completed(future_to_idx):
                 idx = future_to_idx[fut]
-                ordered_extra[idx] = fut.result()
+                ordered_extra[idx] = _compact_result_for_storage(fut.result())
                 completed_count += 1
                 if progress_callback is not None:
                     try:

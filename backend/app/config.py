@@ -65,7 +65,7 @@ def get_settings() -> Settings:
         app_url=os.getenv("CITEGUARD_APP_URL", "http://localhost:3000").rstrip("/"),
         api_url=os.getenv("CITEGUARD_API_URL", "http://127.0.0.1:8000").rstrip("/"),
         cors_origins=cors,
-        max_upload_mb=int(os.getenv("CITEGUARD_MAX_UPLOAD_MB", "15")),
+        max_upload_mb=int(os.getenv("CITEGUARD_MAX_UPLOAD_MB", "25")),
         free_citation_limit=int(os.getenv("CITEGUARD_FREE_CITATION_LIMIT", "15")),
         rate_limit_per_min=int(os.getenv("CITEGUARD_RATE_LIMIT_PER_MIN", "30")),
         storage_backend=os.getenv("CITEGUARD_STORAGE_BACKEND", "auto").strip().lower(),

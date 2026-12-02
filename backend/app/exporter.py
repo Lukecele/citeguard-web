@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import html
+import re
 from typing import Any
 
 import pymupdf
@@ -79,10 +80,24 @@ def _verdict_badge_html(verdict: str) -> str:
     )
 
 
+def _truncate_clean(text: str, limit: int) -> str:
+    s = " ".join((text or "").split()).strip()
+    if len(s) <= limit:
+        return s
+    cut = s[:limit].rsplit(" ", 1)[0]
+    return (cut if len(cut) >= limit // 2 else s[:limit]).rstrip(" ,.;:-") + "..."
+
+
+def _wrap_identifier_html(raw_ident: str) -> str:
+    """Allow graceful line breaks inside long bioinformatics DOIs/URLs without overflowing PDF tables."""
+    escaped = html.escape(_truncate_clean(raw_ident, 140))
+    return re.sub(r"([/\-_.:])", r"\1<wbr/>", escaped)
+
+
 def generate_pdf_certificate(audit: dict[str, Any]) -> bytes:
     """Render a vector PDF Citation Integrity Certificate using PyMuPDF Story."""
     now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    filename = html.escape(str(audit.get("filename") or "manuscript"))
+    filename = _wrap_identifier_html(str(audit.get("filename") or "manuscript"))
     audit_id = html.escape(str(audit.get("audit_id") or ""))
     v_hash = html.escape(str(audit.get("verification_hash") or ""))
     score = audit.get("integrity_score", 0.0)
@@ -92,21 +107,25 @@ def generate_pdf_certificate(audit: dict[str, Any]) -> bytes:
     for idx, r in enumerate(audit.get("results") or [], start=1):
         rec = r.get("record") or {}
         raw_ident = str(rec.get("doi") or rec.get("pmid") or rec.get("arxiv_id") or r.get("query") or r.get("source_label") or "-")
-        ident = html.escape(raw_ident[:93] + "..." if len(raw_ident) > 96 else raw_ident)
-        title = html.escape(str(rec.get("title") or r.get("source_label") or "Unresolved citation")[:110])
+        ident = _wrap_identifier_html(raw_ident)
+        title = html.escape(_truncate_clean(str(rec.get("title") or r.get("source_label") or "Unresolved citation"), 260))
         meta_compared = (r.get("checks") or {}).get("metadata_compared")
         default_msg = "ID resolves; no metadata compared" if meta_compared is False else "All registry checks passed"
-        issues = html.escape("; ".join(r.get("issues") or [default_msg])[:140])
+        raw_issues = "; ".join(
+            str(x).replace("RETRACTED ()", "RETRACTED (publisher title notice)")
+            for x in (r.get("issues") or [default_msg])
+        )
+        issues = html.escape(_truncate_clean(raw_issues, 360))
         verdict = str(r.get("verdict") or "UNKNOWN")
         badge = _verdict_badge_html("ID_ONLY" if verdict == "VERIFIED" and meta_compared is False else verdict)
         reg = html.escape(str(r.get("registry") or "-"))
         rows_html.append(
             f"""
             <tr>
-              <td style="font-size:8.5pt;color:#475569;">{idx}</td>
+              <td style="font-size:8pt;color:#475569;">{idx}</td>
               <td>{badge}</td>
-              <td style="font-size:8pt;font-family:monospace;">{ident}</td>
-              <td style="font-size:8.5pt;"><b>{title}</b><br/><span style="color:#64748b;font-size:7.5pt;">{reg} — {issues}</span></td>
+              <td style="font-size:7.5pt;font-family:monospace;word-break:break-all;">{ident}</td>
+              <td style="font-size:8.2pt;word-wrap:break-word;"><b>{title}</b><br/><span style="color:#64748b;font-size:7.4pt;">{reg} — {issues}</span></td>
             </tr>
             """
         )
@@ -123,9 +142,9 @@ def generate_pdf_certificate(audit: dict[str, Any]) -> bytes:
       .kpi {{ background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px 12px; width: 20%; }}
       .kpi-label {{ font-size: 7.5pt; text-transform: uppercase; color: #64748b; font-weight: 700; }}
       .kpi-val {{ font-size: 15pt; font-weight: 700; margin-top: 3px; }}
-      table.items {{ width: 100%; border-collapse: collapse; margin-top: 8px; }}
-      table.items th {{ text-align: left; font-size: 8pt; text-transform: uppercase; color: #475569; background: #f1f5f9; padding: 7px 6px; border-bottom: 1.5px solid #cbd5e1; }}
-      table.items td {{ padding: 7px 6px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }}
+      table.items {{ width: 100%; table-layout: fixed; border-collapse: collapse; margin-top: 8px; }}
+      table.items th {{ text-align: left; font-size: 8pt; text-transform: uppercase; color: #475569; background: #f1f5f9; padding: 7px 5px; border-bottom: 1.5px solid #cbd5e1; }}
+      table.items td {{ padding: 6px 5px; border-bottom: 1px solid #e2e8f0; vertical-align: top; overflow-wrap: break-word; }}
       .meta {{ font-size: 8.5pt; color: #475569; margin-bottom: 12px; line-height: 1.45; }}
     </style>
     </head>
@@ -155,9 +174,9 @@ def generate_pdf_certificate(audit: dict[str, Any]) -> bytes:
       <table class="items">
         <thead>
           <tr>
-            <th style="width:24px;">#</th>
-            <th style="width:76px;">Verdict</th>
-            <th style="width:130px;">Identifier</th>
+            <th style="width:28px;">#</th>
+            <th style="width:68px;">Verdict</th>
+            <th style="width:140px;">Identifier</th>
             <th>Canonical Registry Record &amp; Findings</th>
           </tr>
         </thead>

@@ -49,7 +49,7 @@ _ZIP_TEXT_EXTENSIONS = {".tex", ".bib", ".bbl", ".ris", ".nbib", ".enw", ".md", 
 _REF_STOP_HEADING_RE = re.compile(
     r"(?im)^\s*(?:#+\s*|\\section\*?\{)?(?:acknowledgements?|funding|author\s+contributions|competing\s+interests|additional\s+information|publisher[’']?s\s+note|open\s+access|appendix|supplementary(?:\s+information)?)\s*\}?\s*$"
 )
-_NUMBERED_REF_SPLIT_RE = re.compile(r"(?m)^(?:\[\d{1,3}\]|\d{1,3}\.)\s+")
+_NUMBERED_REF_SPLIT_RE = re.compile(r"(?m)^(?:\[\d{1,4}\]|\d{1,4}\.)\s+")
 _BIBITEM_RE = re.compile(
     r"\\bibitem(?:\s*\[[^\]]*\])?\s*\{([^}]+)\}([\s\S]*?)(?=\\bibitem|\\end\{thebibliography\}|$)",
     re.IGNORECASE,
@@ -366,7 +366,7 @@ def extract_citations_smart(text: str) -> list[dict[str, Any]]:
         ref_base = ref_heading.end()
         hard_cap = min(
             ref_headings[h_idx + 1].start() if h_idx + 1 < len(ref_headings) else len(scan_text),
-            ref_base + 80_000,
+            ref_base + 500_000,
         )
         next_sec = _NEXT_SECTION_HEADING_RE.search(scan_text, ref_base + 1, hard_cap)
         sec_end = next_sec.start() if next_sec else hard_cap

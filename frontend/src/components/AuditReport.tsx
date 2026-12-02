@@ -3,16 +3,21 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  ArrowUpDown,
   Award,
   Check,
   Copy,
   Download,
   ExternalLink,
   FileCode2,
+  LayoutGrid,
+  List,
   Loader2,
   Lock,
+  Search,
   ShieldAlert,
   Sparkles,
+  X,
 } from "lucide-react";
 import { downloadExportFile } from "@/lib/api";
 import type { AccountInfo, AuditReportData, Verdict } from "@/lib/types";
@@ -28,6 +33,16 @@ interface AuditReportProps {
 
 type FilterKey = "ALL" | Verdict;
 
+const PAGE_SIZE = 50;
+
+const VERDICT_SORT_RANK: Record<Verdict, number> = {
+  RETRACTED: 0,
+  CHIMERA_MISMATCH: 1,
+  FABRICATED_OR_UNRESOLVED: 2,
+  REGISTRY_UNAVAILABLE: 3,
+  VERIFIED: 4,
+};
+
 export default function AuditReport({
   audit,
   account,
@@ -36,6 +51,10 @@ export default function AuditReport({
   onUnlockCredit,
 }: AuditReportProps) {
   const [filter, setFilter] = useState<FilterKey>("ALL");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [sortBy, setSortBy] = useState<"order" | "flagged">("order");
+  const [viewMode, setViewMode] = useState<"cards" | "compact">("cards");
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copiedJson, setCopiedJson] = useState(false);
   const [exportLoading, setExportLoading] = useState<"bibtex" | "ris" | "pdf" | null>(null);
@@ -43,10 +62,17 @@ export default function AuditReport({
 
   useEffect(() => {
     setFilter("ALL");
+    setSearchQuery("");
+    setSortBy("order");
+    setVisibleCount(PAGE_SIZE);
     setExportError(null);
     setCopiedId(null);
     setCopiedJson(false);
   }, [audit.audit_id]);
+
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [filter, searchQuery, sortBy]);
 
   const handleDownloadExport = async (kind: "bibtex" | "ris" | "pdf") => {
     if (exportLoading) return;
@@ -62,10 +88,48 @@ export default function AuditReport({
   };
 
   const indexedResults = useMemo(() => {
-    const withPos = audit.results.map((item, pos) => ({ item, pos }));
-    if (filter === "ALL") return withPos;
-    return withPos.filter(({ item }) => item.verdict === filter);
-  }, [audit.results, filter]);
+    const q = searchQuery.trim().toLowerCase();
+    let list = audit.results.map((item, pos) => ({ item, pos }));
+    if (filter !== "ALL") {
+      list = list.filter(({ item }) => item.verdict === filter);
+    }
+    if (q) {
+      list = list.filter(({ item, pos }) => {
+        const numMatch = `#${pos + 1}` === q || `${pos + 1}` === q;
+        if (numMatch) return true;
+        const haystack = [
+          item.source_label,
+          item.query,
+          item.registry,
+          item.record?.title,
+          item.record?.doi,
+          item.record?.pmid,
+          item.record?.arxiv_id,
+          item.record?.journal,
+          ...(item.record?.authors || []),
+          item.claimed?.title,
+          item.claimed?.author,
+          ...(item.issues || []),
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        return haystack.includes(q);
+      });
+    }
+    if (sortBy === "flagged") {
+      list = [...list].sort((a, b) => {
+        const diff = (VERDICT_SORT_RANK[a.item.verdict] ?? 9) - (VERDICT_SORT_RANK[b.item.verdict] ?? 9);
+        return diff !== 0 ? diff : a.pos - b.pos;
+      });
+    }
+    return list;
+  }, [audit.results, filter, searchQuery, sortBy]);
+
+  const visibleResults = useMemo(
+    () => indexedResults.slice(0, visibleCount),
+    [indexedResults, visibleCount]
+  );
 
   const scoreColor =
     audit.integrity_score >= 95
@@ -115,38 +179,40 @@ export default function AuditReport({
   return (
     <section className="space-y-6">
       {/* Executive Summary Card */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-5">
-          <div>
+          <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded-md bg-slate-900 px-2.5 py-0.5 text-xs font-mono font-semibold text-white uppercase">
+              <span className="shrink-0 rounded-md bg-slate-900 px-2.5 py-0.5 text-xs font-mono font-semibold text-white uppercase">
                 {audit.file_format}
               </span>
-              <h2 className="text-xl font-bold text-slate-900">{audit.filename}</h2>
+              <h2 className="min-w-0 break-words text-lg font-bold text-slate-900 sm:text-xl">
+                {audit.filename}
+              </h2>
               {canExport ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 border border-emerald-200">
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 border border-emerald-200">
                   {unlockLabel}
                 </span>
               ) : audit.locked_citations > 0 ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800 border border-amber-200">
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800 border border-amber-200">
                   Free Preview ({audit.audited_citations}/{audit.total_citations})
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700 border border-slate-200">
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700 border border-slate-200">
                   Free Check ({audit.audited_citations}/{audit.total_citations})
                 </span>
               )}
             </div>
             {isIncompletePreview ? (
-              <p className="mt-1.5 text-xs font-mono font-semibold text-amber-700">
+              <p className="mt-1.5 break-words text-xs font-mono font-semibold text-amber-700">
                 {audit.audited_citations}/{audit.total_citations} checked · {audit.locked_citations} {remainingWord} not yet verified · Checked in {formattedRuntime}
               </p>
             ) : canExport && audit.verification_hash ? (
-              <p className="mt-1.5 text-xs font-mono text-slate-500">
+              <p className="mt-1.5 break-all text-xs font-mono text-slate-500">
                 Certificate Hash: {audit.verification_hash} · Verified in {formattedRuntime}
               </p>
             ) : (
-              <p className="mt-1.5 text-xs font-mono text-slate-500">
+              <p className="mt-1.5 break-words text-xs font-mono text-slate-500">
                 {audit.audited_citations}/{audit.total_citations} checked in {formattedRuntime} · Unlock Pass or Pro for signed Certificate Hash &amp; PDF
               </p>
             )}
@@ -339,6 +405,70 @@ export default function AuditReport({
         </div>
       </div>
 
+      {/* Search, Sort & Density Toolbar for Heavy Bibliographies */}
+      {audit.results.length > 5 && (
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
+          <div className="relative min-w-[200px] flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={`Search ${audit.results.length} checked citations by author, title, DOI, journal, or #...`}
+              className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2 pl-9 pr-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:bg-white focus:outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-800"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSortBy((prev) => (prev === "order" ? "flagged" : "order"))}
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                sortBy === "flagged"
+                  ? "border-amber-300 bg-amber-50 text-amber-900"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              <ArrowUpDown className="h-3.5 w-3.5" />
+              {sortBy === "flagged" ? "Issues First" : "Document Order"}
+            </button>
+
+            <div className="inline-flex rounded-xl bg-slate-100 p-0.5 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setViewMode("cards")}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 ${
+                  viewMode === "cards" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                Cards
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("compact")}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 ${
+                  viewMode === "compact" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
+                }`}
+              >
+                <List className="h-3.5 w-3.5" />
+                Compact
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Results List */}
       {audit.total_citations === 0 ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-600">
@@ -346,18 +476,101 @@ export default function AuditReport({
         </div>
       ) : indexedResults.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-600">
-          <p>No citations match the active filter.</p>
+          <p>No citations match the active filter or search query.</p>
           <button
             type="button"
-            onClick={() => setFilter("ALL")}
+            onClick={() => {
+              setFilter("ALL");
+              setSearchQuery("");
+            }}
             className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
           >
             Show all {audit.results.length} checked citations
           </button>
         </div>
+      ) : viewMode === "compact" ? (
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+          <div className="divide-y divide-slate-100">
+            {visibleResults.map(({ item, pos }) => {
+              const meta = getResultPresentation(item);
+              const cardKey = `${audit.audit_id}_${pos}`;
+              const authorCount = item.record?.authors_total ?? (item.record?.authors?.length || 0);
+              const leadAuthor = item.record?.authors?.[0];
+              return (
+                <div
+                  key={cardKey}
+                  className={`flex flex-col gap-2 border-l-4 ${meta.borderClass} px-4 py-3 text-xs sm:flex-row sm:items-center sm:justify-between`}
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono font-bold text-slate-400">#{pos + 1}</span>
+                      <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold ${meta.badgeClass}`}>
+                        <span className={`h-1.5 w-1.5 rounded-full ${meta.dotClass}`} />
+                        {meta.label}
+                      </span>
+                      {item.registry && (
+                        <span className="text-[11px] text-slate-500">via {item.registry}</span>
+                      )}
+                    </div>
+                    <div className="break-words font-semibold text-slate-900">
+                      {item.record?.title || item.query || item.source_label}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500">
+                      {leadAuthor && (
+                        <span>
+                          {leadAuthor}
+                          {authorCount > 1 ? ` et al. (${authorCount})` : ""}
+                        </span>
+                      )}
+                      {item.record?.year && <span>({item.record.year})</span>}
+                      {item.record?.journal && <span className="truncate max-w-[260px]">{item.record.journal}</span>}
+                      {item.record?.url && (
+                        <a
+                          href={item.record.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="break-all font-mono text-emerald-700 hover:underline"
+                        >
+                          {item.record.doi || item.record.pmid || item.record.arxiv_id || item.record.url}
+                        </a>
+                      )}
+                    </div>
+                    {item.issues && item.issues.length > 0 && (
+                      <p className="break-words text-[11px] font-medium text-red-700">
+                        {item.issues.map((iss) => iss.replace("RETRACTED ()", "RETRACTED (publisher title notice)")).join(" · ")}
+                      </p>
+                    )}
+                  </div>
+                  {(item.bibtex || item.ris) && item.verdict !== "RETRACTED" && (
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {item.ris && (
+                        <button
+                          type="button"
+                          onClick={() => copyBibtex(`${cardKey}_ris`, item.ris || "")}
+                          className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          {copiedId === `${cardKey}_ris` ? "Copied" : "RIS"}
+                        </button>
+                      )}
+                      {item.bibtex && (
+                        <button
+                          type="button"
+                          onClick={() => copyBibtex(cardKey, item.bibtex || "")}
+                          className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          {copiedId === cardKey ? "Copied" : "BibTeX"}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
       ) : (
         <div className="space-y-3">
-          {indexedResults.map(({ item, pos }) => {
+          {visibleResults.map(({ item, pos }) => {
             const meta = getResultPresentation(item);
             const checkBadges = getCheckBadges(item);
             const cardKey = `${audit.audit_id}_${pos}`;
@@ -365,27 +578,29 @@ export default function AuditReport({
               item.verdict === "CHIMERA_MISMATCH" &&
               (item.claimed?.title || item.claimed?.author || item.claimed?.year) &&
               item.record;
+            const listedAuthors = item.record?.authors || [];
+            const totalAuthors = item.record?.authors_total ?? listedAuthors.length;
 
             return (
               <div
                 key={cardKey}
-                className={`rounded-2xl border border-slate-200 border-l-4 ${meta.borderClass} bg-white p-5 shadow-xs`}
+                className={`overflow-hidden rounded-2xl border border-slate-200 border-l-4 ${meta.borderClass} bg-white p-4 shadow-xs sm:p-5`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-mono font-bold text-slate-400">#{pos + 1}</span>
-                    <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-bold ${meta.badgeClass}`}>
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <span className="shrink-0 text-xs font-mono font-bold text-slate-400">#{pos + 1}</span>
+                    <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-bold ${meta.badgeClass}`}>
                       <span className={`h-2 w-2 rounded-full ${meta.dotClass}`} />
                       {meta.label}
                     </span>
                     {item.source_label && (
-                      <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-mono text-slate-700">
+                      <span className="max-w-full break-all rounded-md bg-slate-100 px-2 py-0.5 text-xs font-mono text-slate-700">
                         {item.source_label}
                       </span>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2 text-xs text-slate-500">
+                  <div className="flex shrink-0 items-center gap-2 text-xs text-slate-500">
                     {item.cached && (
                       <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[11px] text-emerald-700">
                         cached
@@ -400,10 +615,11 @@ export default function AuditReport({
                 </div>
 
                 {item.record ? (
-                  <div className="mt-3 space-y-1">
-                    <h3 className="text-base font-bold text-slate-900">{item.record.title}</h3>
-                    <p className="text-xs text-slate-600">
-                      {(item.record.authors || []).slice(0, 6).join(", ")}
+                  <div className="mt-3 min-w-0 space-y-1">
+                    <h3 className="break-words text-base font-bold text-slate-900">{item.record.title}</h3>
+                    <p className="break-words text-xs text-slate-600">
+                      {listedAuthors.slice(0, 6).join(", ")}
+                      {totalAuthors > 6 ? `, et al. (+${totalAuthors - 6} authors)` : ""}
                       {item.record.year ? ` (${item.record.year})` : ""}
                       {item.record.journal ? ` · ${item.record.journal}` : ""}
                     </p>
@@ -412,16 +628,16 @@ export default function AuditReport({
                         href={item.record.url}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-xs font-mono text-emerald-700 hover:underline"
+                        className="inline-flex max-w-full items-start gap-1 break-all text-xs font-mono text-emerald-700 hover:underline"
                       >
-                        {item.record.url}
-                        <ExternalLink className="h-3 w-3" />
+                        <span className="break-all">{item.record.url}</span>
+                        <ExternalLink className="mt-0.5 h-3 w-3 shrink-0" />
                       </a>
                     )}
                   </div>
                 ) : (
-                  <div className="mt-3">
-                    <p className="font-mono text-sm font-semibold text-red-800">
+                  <div className="mt-3 min-w-0">
+                    <p className="break-all font-mono text-sm font-semibold text-red-800">
                       {item.query || item.source_label}
                     </p>
                   </div>
@@ -429,23 +645,23 @@ export default function AuditReport({
 
                 {hasChimeraDiff && item.record && (
                   <div className="mt-4 grid grid-cols-1 gap-3 rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 text-xs sm:grid-cols-2">
-                    <div>
+                    <div className="min-w-0">
                       <div className="font-bold uppercase tracking-wider text-amber-900">
                         Claimed in Manuscript
                       </div>
-                      <p className="mt-1 text-slate-800">
+                      <p className="mt-1 break-words text-slate-800">
                         {item.claimed?.title || "—"}
                       </p>
-                      <p className="mt-0.5 font-mono text-slate-600">
+                      <p className="mt-0.5 break-words font-mono text-slate-600">
                         Author: {item.claimed?.author || "—"} · Year: {item.claimed?.year || "—"}
                       </p>
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <div className="font-bold uppercase tracking-wider text-emerald-900">
                         Official Registry Record
                       </div>
-                      <p className="mt-1 text-slate-800">{item.record.title || "—"}</p>
-                      <p className="mt-0.5 font-mono text-slate-600">
+                      <p className="mt-1 break-words text-slate-800">{item.record.title || "—"}</p>
+                      <p className="mt-0.5 break-words font-mono text-slate-600">
                         Author: {item.record.authors?.[0] || "—"} · Year: {item.record.year || "—"}
                       </p>
                     </div>
@@ -478,9 +694,9 @@ export default function AuditReport({
                     ) : (
                       <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                     )}
-                    <div className="space-y-1">
+                    <div className="min-w-0 space-y-1">
                       {item.issues.map((iss, i) => (
-                        <p key={i} className="font-medium">
+                        <p key={i} className="break-words font-medium">
                           {iss.replace("RETRACTED ()", "RETRACTED (publisher title notice)")}
                         </p>
                       ))}
@@ -532,6 +748,32 @@ export default function AuditReport({
         </div>
       )}
 
+      {/* Windowed Pagination Controls for 50–500+ Citation Reports */}
+      {indexedResults.length > visibleCount && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-3.5 text-xs shadow-xs">
+          <span className="font-medium text-slate-600">
+            Showing <strong className="text-slate-900">{visibleResults.length}</strong> of{" "}
+            <strong className="text-slate-900">{indexedResults.length}</strong> matching citations
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
+              className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-semibold text-slate-800 hover:bg-slate-50"
+            >
+              Show {Math.min(PAGE_SIZE, indexedResults.length - visibleCount)} more
+            </button>
+            <button
+              type="button"
+              onClick={() => setVisibleCount(indexedResults.length)}
+              className="rounded-xl bg-slate-900 px-3.5 py-2 font-semibold text-white hover:bg-slate-800"
+            >
+              Show all {indexedResults.length}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Freemium Conversion Paywall Card */}
       {!audit.is_unlocked && audit.locked_citations > 0 && (
         <div className="overflow-hidden rounded-2xl border-2 border-slate-900 bg-slate-900 text-white shadow-lg">
@@ -570,6 +812,12 @@ export default function AuditReport({
                   </div>
                 ))}
               </div>
+            )}
+            {audit.locked_citations > 6 && (
+              <p className="mt-2.5 text-xs font-mono text-slate-400">
+                + {audit.locked_citations - 6} more extracted references queued — unlock to verify all{" "}
+                {audit.total_citations} citations.
+              </p>
             )}
 
             <div className="mt-6 flex flex-wrap items-center gap-3">
