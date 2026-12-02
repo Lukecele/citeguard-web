@@ -8,7 +8,7 @@ WORKDIR /app
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir --retries 5 --timeout 30 -r requirements.txt && \
-    pip uninstall -y pymupdf-layout pymupdf4llm onnxruntime || true
+    (pip uninstall -y pymupdf-layout pymupdf4llm onnxruntime || true)
 
 COPY app ./app
 
