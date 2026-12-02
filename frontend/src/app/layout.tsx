@@ -22,12 +22,15 @@ export const metadata: Metadata = {
   metadataBase: new URL("https://lucacelebrano.me"),
   title: "CiteGuard Web — Forensic Scientific Citation Integrity Auditor",
   description:
-    "Detect LLM-hallucinated DOIs, Chimera metadata mismatches, prose (Author, Year) hallucinations, and retracted papers across PDF, DOCX, LaTeX, Overleaf .zip, and BibTeX manuscripts via Crossref, PubMed, DataCite, OpenAlex & arXiv.",
+    "Detect LLM-hallucinated DOIs, Chimera metadata mismatches, orphan LaTeX/BibLaTeX keys, and retracted papers across PDF, DOCX, LaTeX, Overleaf .zip, BibTeX, Zotero .ris & PubMed .nbib via Crossref, PubMed, DataCite, OpenAlex & arXiv.",
   keywords: [
     "citation verification",
     "hallucination detection",
     "DOI checker",
     "BibTeX cleaner",
+    "BibLaTeX citation audit",
+    "Zotero RIS verifier",
+    "PubMed NBIB checker",
     "LaTeX Overleaf citation audit",
     "chimera citation detector",
     "retracted paper checker",
@@ -55,7 +58,7 @@ export const metadata: Metadata = {
     siteName: "CiteGuard Web",
     title: "CiteGuard Web — Forensic Scientific Citation Integrity Auditor",
     description:
-      "Audit PDF, DOCX, LaTeX, Overleaf .zip & BibTeX manuscripts against 5 scholarly registries in seconds. Export cleaned .bib files and vector PDF Citation Integrity Certificates.",
+      "Audit PDF, DOCX, LaTeX/BibLaTeX, Overleaf .zip, Zotero .ris & PubMed .nbib against 5 scholarly registries in seconds. Export clean .bib / .ris files and vector PDF Citation Integrity Certificates.",
     locale: "en_US",
     images: [
       {
@@ -70,7 +73,7 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: "CiteGuard Web — Forensic Scientific Citation Integrity Auditor",
     description:
-      "Catch hallucinated DOIs, Chimera author/year mismatches, and retracted citations across PDF, DOCX, LaTeX & Overleaf .zip manuscripts.",
+      "Catch hallucinated DOIs, Chimera author/year mismatches, and retracted citations across PDF, DOCX, LaTeX/BibLaTeX, Zotero .ris & Overleaf .zip manuscripts.",
     images: [OG_IMAGE_URL],
   },
 };
@@ -83,7 +86,7 @@ const SOFTWARE_JSON_LD = {
   operatingSystem: "Web Browser",
   url: SITE_URL,
   description:
-    "Forensic scientific citation integrity SaaS built on citeguard-mcp. Verifies PDF, DOCX, LaTeX, Overleaf .zip, and BibTeX references against Crossref, PubMed, DataCite, OpenAlex, and arXiv.",
+    "Forensic scientific citation integrity SaaS built on citeguard-mcp. Verifies PDF, DOCX, LaTeX/BibLaTeX, Overleaf .zip, BibTeX, Zotero .ris, and PubMed .nbib references against Crossref, PubMed, DataCite, OpenAlex, and arXiv.",
   image: OG_IMAGE_URL,
   author: {
     "@type": "Person",

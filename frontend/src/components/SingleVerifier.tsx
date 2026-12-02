@@ -15,6 +15,7 @@ export default function SingleVerifier() {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<CitationResult | null>(null);
   const [copiedBib, setCopiedBib] = useState(false);
+  const [copiedRis, setCopiedRis] = useState(false);
 
   const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -50,13 +51,13 @@ export default function SingleVerifier() {
       <form onSubmit={handleVerify} className="space-y-3">
         <div>
           <label className="mb-1 block text-xs font-semibold uppercase tracking-wider text-slate-500">
-            DOI, PMID, arXiv ID, or Paper Title
+            DOI, PMID, arXiv ID, BibTeX, or Full APA / Vancouver Citation
           </label>
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="e.g. 10.1038/s41586-021-03819-2, PMID:34265844, arXiv:1706.03762"
+            placeholder="e.g. 10.1038/s41586-021-03819-2, PMID:34265844, or 'Jumper et al. (2021). AlphaFold. Nature.'"
             className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-mono text-slate-900 focus:border-slate-900 focus:outline-none"
           />
         </div>
@@ -182,32 +183,48 @@ export default function SingleVerifier() {
             <ul className="mt-3 space-y-1 rounded-xl bg-slate-50 p-3 text-xs text-slate-800">
               {result.issues.map((issue, idx) => (
                 <li key={idx} className="font-medium text-red-700">
-                  • {issue}
+                  • {issue.replace("RETRACTED ()", "RETRACTED (publisher title notice)")}
                 </li>
               ))}
             </ul>
           )}
 
-          {result.bibtex && result.verdict !== "RETRACTED" && (
-            <div className="mt-3 flex justify-end">
-              <button
-                type="button"
-                onClick={() => {
-                  navigator.clipboard.writeText(result.bibtex || "");
-                  setCopiedBib(true);
-                  setTimeout(() => setCopiedBib(false), 1800);
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                {copiedBib ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-                {copiedBib
-                  ? "BibTeX Copied"
-                  : result.verdict === "CHIMERA_MISMATCH"
-                    ? "Copy Official Record BibTeX (replaces chimera)"
-                    : meta.isIdOnly
-                      ? "Copy Registry BibTeX"
-                      : "Copy Clean BibTeX"}
-              </button>
+          {(result.bibtex || result.ris) && result.verdict !== "RETRACTED" && (
+            <div className="mt-3 flex flex-wrap justify-end gap-2">
+              {result.ris && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(result.ris || "");
+                    setCopiedRis(true);
+                    setTimeout(() => setCopiedRis(false), 1800);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  {copiedRis ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedRis ? "RIS Copied" : "Copy RIS"}
+                </button>
+              )}
+              {result.bibtex && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(result.bibtex || "");
+                    setCopiedBib(true);
+                    setTimeout(() => setCopiedBib(false), 1800);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  {copiedBib ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedBib
+                    ? "BibTeX Copied"
+                    : result.verdict === "CHIMERA_MISMATCH"
+                      ? "Copy Official Record BibTeX (replaces chimera)"
+                      : meta.isIdOnly
+                        ? "Copy Registry BibTeX"
+                        : "Copy Clean BibTeX"}
+                </button>
+              )}
             </div>
           )}
         </div>

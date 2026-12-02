@@ -135,7 +135,7 @@ export default function UploadWorkbench({
               <UploadCloud className="h-6 w-6" />
             </div>
             <p className="text-sm font-semibold text-slate-900">
-              Drop manuscript or LaTeX + BibTeX files here, or{" "}
+              Drop manuscript, LaTeX/BibTeX, or Zotero/PubMed files here, or{" "}
               <span className="text-emerald-700 underline decoration-emerald-400 underline-offset-4">
                 browse files
               </span>
@@ -143,8 +143,9 @@ export default function UploadWorkbench({
             <p className="text-xs text-slate-500">
               Supports <span className="font-mono">.pdf</span>,{" "}
               <span className="font-mono">.docx</span>,{" "}
-              <span className="font-mono">.tex + .bib</span>,{" "}
-              <span className="font-mono">.ris</span> / <span className="font-mono">.nbib</span>,{" "}
+              <span className="font-mono">.tex + .bib/.bbl</span>,{" "}
+              <span className="font-mono">.ris</span> / <span className="font-mono">.nbib</span> /{" "}
+              <span className="font-mono">.enw</span>,{" "}
               <span className="font-mono">.zip</span> (Overleaf),{" "}
               <span className="font-mono">.md</span> · Free preview for first {freeLimit} citations
             </p>
@@ -154,14 +155,14 @@ export default function UploadWorkbench({
 
       <div className="relative">
         <label htmlFor="manuscript-paste" className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-500">
-          Or paste References, BibTeX, LaTeX, or LLM Draft directly
+          Or paste References, BibTeX/BibLaTeX, RIS/NBIB, LaTeX, or LLM Draft directly
         </label>
         <textarea
           id="manuscript-paste"
           rows={4}
           value={pastedText}
           onChange={(e) => setPastedText(e.target.value)}
-          placeholder="Paste DOIs (e.g. 10.1038/s41586-021-03819-2), PMID:34265844, arXiv:1706.03762, @article{...} BibTeX blocks, \bibitem{...}, or prose like 'Einstein et al. (2025) https://doi.org/...'"
+          placeholder="Paste DOIs (10.1038/s41586-021-03819-2), PMID:34265844, arXiv:1706.03762, @article{...} BibTeX/BibLaTeX, Zotero RIS, PubMed NBIB, or full APA/Vancouver references..."
           className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/10"
         />
       </div>

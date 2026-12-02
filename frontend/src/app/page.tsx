@@ -472,42 +472,45 @@ export default function HomePage() {
         {/* Main Workbench Box */}
         <div id="workbench" className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
           <div className="mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
-            <div className="inline-flex rounded-xl bg-slate-100 p-1">
+            <div className="grid w-full grid-cols-3 rounded-xl bg-slate-100 p-1 sm:inline-flex sm:w-auto">
               <button
                 type="button"
                 onClick={() => setActiveTab("audit")}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold transition ${
+                className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-2 text-xs font-bold transition sm:px-4 ${
                   activeTab === "audit"
                     ? "bg-white text-slate-900 shadow-xs"
                     : "text-slate-600 hover:text-slate-900"
                 }`}
               >
-                <UploadCloud className="h-4 w-4" />
-                Full Document Audit
+                <UploadCloud className="h-4 w-4 shrink-0" />
+                <span className="sm:hidden">Doc Audit</span>
+                <span className="hidden sm:inline">Full Document Audit</span>
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab("single")}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold transition ${
+                className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-2 text-xs font-bold transition sm:px-4 ${
                   activeTab === "single"
                     ? "bg-white text-slate-900 shadow-xs"
                     : "text-slate-600 hover:text-slate-900"
                 }`}
               >
-                <Search className="h-4 w-4" />
-                Single Citation Inspector
+                <Search className="h-4 w-4 shrink-0" />
+                <span className="sm:hidden">Single Ref</span>
+                <span className="hidden sm:inline">Single Citation Inspector</span>
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab("search")}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold transition ${
+                className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-2 text-xs font-bold transition sm:px-4 ${
                   activeTab === "search"
                     ? "bg-white text-slate-900 shadow-xs"
                     : "text-slate-600 hover:text-slate-900"
                 }`}
               >
-                <BookOpen className="h-4 w-4" />
-                Find Verified Papers
+                <BookOpen className="h-4 w-4 shrink-0" />
+                <span className="sm:hidden">Find Papers</span>
+                <span className="hidden sm:inline">Find Verified Papers</span>
               </button>
             </div>
 

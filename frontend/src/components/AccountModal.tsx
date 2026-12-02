@@ -166,15 +166,15 @@ export default function AccountModal({
 
           {/* Cross-device restore */}
           <div className="rounded-xl border border-slate-200 p-4 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-bold uppercase tracking-wider text-slate-600">
                 Restore Purchase on This Browser
               </span>
-              <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-[11px] font-semibold">
+              <div className="inline-flex shrink-0 rounded-lg bg-slate-100 p-0.5 text-[11px] font-semibold">
                 <button
                   type="button"
                   onClick={() => setRestoreMode("key")}
-                  className={`rounded-md px-2.5 py-1 ${
+                  className={`whitespace-nowrap rounded-md px-2.5 py-1 ${
                     restoreMode === "key" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
                   }`}
                 >
@@ -183,7 +183,7 @@ export default function AccountModal({
                 <button
                   type="button"
                   onClick={() => setRestoreMode("stripe")}
-                  className={`rounded-md px-2.5 py-1 ${
+                  className={`whitespace-nowrap rounded-md px-2.5 py-1 ${
                     restoreMode === "stripe" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
                   }`}
                 >

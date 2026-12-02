@@ -50,11 +50,11 @@ export default function PricingSection({
               </li>
               <li className="flex items-start gap-2">
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-                PDF, Slides, DOCX, LaTeX &amp; Overleaf .zip
+                <span>PDF, Slides, DOCX, LaTeX/BibLaTeX, .ris, .nbib &amp; Overleaf .zip</span>
               </li>
               <li className="flex items-start gap-2">
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-                Copy individual verified BibTeX cards
+                <span>Copy verified BibTeX &amp; RIS cards</span>
               </li>
             </ul>
           </div>
@@ -91,7 +91,10 @@ export default function PricingSection({
               </li>
               <li className="flex items-start gap-2">
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-                Download clean normalized <code className="font-mono text-xs">.bib</code> &amp; <code className="font-mono text-xs">.ris</code> files
+                <span>
+                  Download clean <code className="font-mono text-xs">.bib</code> &amp;{" "}
+                  <code className="font-mono text-xs">.ris</code> files (Zotero / EndNote)
+                </span>
               </li>
               <li className="flex items-start gap-2">
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
@@ -145,7 +148,10 @@ export default function PricingSection({
               </li>
               <li className="flex items-start gap-2">
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-                Unlimited Clean <code className="font-mono text-xs">.bib</code> / <code className="font-mono text-xs">.ris</code> &amp; PDF Certificates
+                <span>
+                  Unlimited Clean <code className="font-mono text-xs">.bib</code> /{" "}
+                  <code className="font-mono text-xs">.ris</code> &amp; PDF Certificates
+                </span>
               </li>
               <li className="flex items-start gap-2">
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />

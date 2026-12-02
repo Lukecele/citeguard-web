@@ -342,7 +342,7 @@ export default function AuditReport({
       {/* Results List */}
       {audit.total_citations === 0 ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-600">
-          No DOIs, PubMed PMIDs, arXiv IDs, BibTeX entries, or reference lines were detected in this document.
+          No DOIs, PubMed PMIDs, arXiv IDs, BibTeX/BibLaTeX, RIS/NBIB/ENW entries, or reference lines were detected in this document.
         </div>
       ) : indexedResults.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-600">
@@ -481,33 +481,49 @@ export default function AuditReport({
                     <div className="space-y-1">
                       {item.issues.map((iss, i) => (
                         <p key={i} className="font-medium">
-                          {iss}
+                          {iss.replace("RETRACTED ()", "RETRACTED (publisher title notice)")}
                         </p>
                       ))}
                     </div>
                   </div>
                 )}
 
-                {item.bibtex && item.verdict !== "RETRACTED" && (
-                  <div className="mt-3 flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => copyBibtex(cardKey, item.bibtex || "")}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                    >
-                      {copiedId === cardKey ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-600" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" />
-                      )}
-                      {copiedId === cardKey
-                        ? "Copied BibTeX"
-                        : item.verdict === "CHIMERA_MISMATCH"
-                          ? "Copy Official Record BibTeX (replaces chimera)"
-                          : meta.isIdOnly
-                            ? "Copy Registry BibTeX"
-                            : "Copy Verified BibTeX"}
-                    </button>
+                {(item.bibtex || item.ris) && item.verdict !== "RETRACTED" && (
+                  <div className="mt-3 flex flex-wrap justify-end gap-2">
+                    {item.ris && (
+                      <button
+                        type="button"
+                        onClick={() => copyBibtex(`${cardKey}_ris`, item.ris || "")}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        {copiedId === `${cardKey}_ris` ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        {copiedId === `${cardKey}_ris` ? "Copied RIS" : "Copy RIS"}
+                      </button>
+                    )}
+                    {item.bibtex && (
+                      <button
+                        type="button"
+                        onClick={() => copyBibtex(cardKey, item.bibtex || "")}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        {copiedId === cardKey ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        {copiedId === cardKey
+                          ? "Copied BibTeX"
+                          : item.verdict === "CHIMERA_MISMATCH"
+                            ? "Copy Official Record BibTeX (replaces chimera)"
+                            : meta.isIdOnly
+                              ? "Copy Registry BibTeX"
+                              : "Copy Verified BibTeX"}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -527,7 +543,7 @@ export default function AuditReport({
                   {audit.audited_citations}/{audit.total_citations} checked · {audit.locked_citations} {remainingWord} not yet verified
                 </span>
                 <h3 className="mt-3 text-2xl font-extrabold tracking-tight">
-                  {audit.locked_citations} {remainingWord} not yet verified — unlock full audit + clean .bib &amp; PDF Certificate
+                  {audit.locked_citations} {remainingWord} not yet verified — unlock full audit + clean .bib / .ris &amp; PDF Certificate
                 </h3>
                 <p className="mt-1.5 max-w-2xl text-sm text-slate-300">
                   Free preview checks up to {audit.free_limit} citations per paper. Unlock this complete
