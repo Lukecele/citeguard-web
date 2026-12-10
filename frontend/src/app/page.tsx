@@ -664,6 +664,9 @@ export default function HomePage() {
             <a href="https://github.com/Lukecele/citeguard-mcp" target="_blank" rel="noreferrer" className="hover:text-slate-900">
               GitHub
             </a>
+            <a href="https://serverdex.io/server/io-github-lukecele-citeguard-mcp?utm_source=badge" target="_blank" rel="noreferrer" className="hover:text-slate-900">
+              <img src="https://serverdex.io/brand/badge.svg" alt="CiteGuard MCP — listed on Serverdex" width="123" height="40" loading="lazy" />
+            </a>
             <a href="mailto:luca.celebrano1@gmail.com" className="hover:text-slate-900">
               luca.celebrano1@gmail.com
             </a>
