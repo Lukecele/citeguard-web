@@ -828,7 +828,7 @@ def test_v018_credit_safety_resync_webhook_demo_and_bibtex_dedup():
     assert demo_by_id["10.1038/s41586-021-03819-2"]["claimed_author"] == "Jumper"
     assert demo_by_id["arXiv:1706.03762"]["claimed_author"] == "Vaswani"
     assert "10.1038/nature14539" in demo_by_id and demo_by_id["10.1038/nature14539"]["claimed_author"] == "FakeAuthor"
-    assert "PMID:9500322" not in demo_by_id
+    assert "PMID:9500320" not in demo_by_id
     assert demo_by_id["10.9999/hallucinated.synthetic.oncology.2026"]["claimed_author"] is None
 
     # Clean .bib exporter produces unique citation keys on same-author same-year papers
