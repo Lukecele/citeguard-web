@@ -728,6 +728,16 @@ export default function HomePage() {
             (Independent Researcher, Naples, Italy)
           </div>
           <div className="flex flex-wrap items-center gap-4">
+            <Link href="/doi-checker" className="hover:text-slate-900">
+              DOI Checker
+            </Link>
+            <Link href="/bibtex-verifier" className="hover:text-slate-900">
+              BibTeX Verifier
+            </Link>
+            <Link href="/retraction-checker" className="hover:text-slate-900">
+              Retraction Checker
+            </Link>
+            <span className="text-slate-300">|</span>
             <Link href="/terms" className="hover:text-slate-900">
               Terms
             </Link>

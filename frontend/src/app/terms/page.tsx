@@ -47,13 +47,19 @@ export default function TermsPage() {
             <h2 className="text-base font-bold text-slate-900">2. Plans, Pricing &amp; Fulfilment</h2>
             <ul className="list-disc pl-5 space-y-1.5">
               <li>
-                <strong>Free Preview (€0.00):</strong> Instant verification of up to 15 citations per uploaded manuscript or pasted text block.
+                <strong>Free Preview (€0.00):</strong> Instant verification of up to 15 citations per 24 hours (per account; 30/24h per shared IP).
               </li>
               <li>
-                <strong>Single Paper Pass (€7.00 one-time, EUR):</strong> Immediate digital unlock of 1 full manuscript with unlimited citations, downloadable clean <code className="font-mono text-xs">.bib</code> file, and vector PDF Citation Integrity Certificate.
+                <strong>Mini Check (€1.90 one-time, EUR):</strong> Unlocks 1 short document or reference batch up to 25 citations with clean <code className="font-mono text-xs">.bib</code>/<code className="font-mono text-xs">.ris</code> and PDF Certificate.
               </li>
               <li>
-                <strong>Pro Researcher (€15.00 / month, EUR):</strong> Recurring monthly subscription granting unlimited manuscript audits, unlimited citations per document, and unlimited BibTeX and PDF Certificate exports.
+                <strong>Short Paper Pass (€3.90 one-time, EUR):</strong> Unlocks 1 draft or paper up to 40 citations with clean <code className="font-mono text-xs">.bib</code>/<code className="font-mono text-xs">.ris</code> and PDF Certificate.
+              </li>
+              <li>
+                <strong>Single Paper Pass (€7.00 one-time, EUR):</strong> Immediate digital unlock of 1 full manuscript with unlimited citations, downloadable clean <code className="font-mono text-xs">.bib</code>/<code className="font-mono text-xs">.ris</code> files, and vector PDF Citation Integrity Certificate.
+              </li>
+              <li>
+                <strong>Pro Researcher (€15.00 / month, EUR):</strong> Recurring monthly subscription granting unlimited manuscript audits, unlimited citations per document, and unlimited BibTeX/RIS and PDF Certificate exports.
               </li>
             </ul>
             <p>
