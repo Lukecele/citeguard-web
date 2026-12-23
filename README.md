@@ -10,7 +10,8 @@
 **Live Production Status (`v1.1.1`)** — Forensic scientific citation integrity SaaS built on [`citeguard-mcp v0.2.1`](https://github.com/Lukecele/citeguard-mcp).
 
 > [!TIP]
-> **Skip local setup (no Python, `pymupdf`, Docker, or Node required):** audit any manuscript right now at **[https://lucacelebrano.me/citeguard/](https://lucacelebrano.me/citeguard/)** — free preview up to **15 references**, or unlock full papers with **Single Paper Pass (€7)** / **Pro Researcher (€15/mo)** including Clean `.bib`/`.ris` and Vector PDF Citation Integrity Certificates.
+> **Skip local setup (no Python, `pymupdf`, Docker, or Node required):** audit any manuscript right now at **[https://lucacelebrano.me/citeguard/](https://lucacelebrano.me/citeguard/)** — free preview up to **15 references/24h**, or unlock with **Mini Check (€1.90, up to 25 refs)**, **Short Paper Pass (€3.90, up to 40 refs)**, **Single Paper Pass (€7)**, or **Pro Researcher (€15/mo)** including Clean `.bib`/`.ris` and Vector PDF Citation Integrity Certificates.  
+> Direct tools: **[DOI Checker](https://lucacelebrano.me/citeguard/doi-checker/)** · **[BibTeX Verifier](https://lucacelebrano.me/citeguard/bibtex-verifier/)** · **[Retraction Checker](https://lucacelebrano.me/citeguard/retraction-checker/)**
 
 ### Cloud Web App vs. Self-Hosted / Local CLI
 
@@ -31,7 +32,7 @@ Upload a manuscript (`.pdf` single/two-column papers & conference **slides**, `.
 - **Backend (`18` verified tests):** Python 3.13 + FastAPI wrapping `citeguard_mcp.verifier` with two-column native PDF order, multi-page scanned-PDF detection & URI link extraction (`pymupdf`), presentation slide shorthand parsing (`Rif.: Author et al., Journal Year`), Word `.docx` hyperlink/table/footnote/endnote parsing (`python-docx`), Overleaf `.zip` & multi-file `.tex + .bib`/`.bbl` (`natbib` & `biblatex`), `.ris`/`.nbib`/`.enw` parsing, Clean `.bib` & Clean `.ris` exports, and vector **Citation Integrity Certificate PDF** generation (`pymupdf.Story`).
 - **Cache, Rate Limiter & Serverless Store:** **Upstash Redis REST API** (250 MB storage, 500k commands/month, 10 GB bandwidth), anti-spoof proxy-IP rate limiting, strict public-response redaction (`account_id` / `access_key_hash` stripped), and local SQLite fallback for development.
 - **Relational Schema (Optional Long-Term Postgres):** Ready-to-apply Supabase / Neon PostgreSQL migration + strict Row-Level Security (`supabase/migrations/001_init.sql`).
-- **Monetization:** Stripe Live Checkout (`€0` Free Check up to 15 citations with individual BibTeX copy · `€7` Single Paper Pass unlocking full papers + Clean `.bib` + Vector PDF Certificate · `€15/mo` Pro Researcher + Customer Portal) with HMAC-SHA256 webhook verification and idempotent event logging.
+- **Monetization:** Stripe Live Checkout (`€0` Free Check up to 15 citations/24h with individual BibTeX/RIS copy · `€1.90` Mini Check up to 25 refs · `€3.90` Short Paper Pass up to 40 refs · `€7` Single Paper Pass unlimited · `€15/mo` Pro Researcher + Customer Portal) with HMAC-SHA256 webhook verification and idempotent event logging.
 
 ## Local Quickstart
 
