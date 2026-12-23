@@ -19,7 +19,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { downloadExportFile } from "@/lib/api";
+import { type BillingPlan, downloadExportFile } from "@/lib/api";
 import type { AccountInfo, AuditReportData, Verdict } from "@/lib/types";
 import { getCheckBadges, getResultPresentation, VERDICT_META } from "./verdictMeta";
 
@@ -27,7 +27,7 @@ interface AuditReportProps {
   audit: AuditReportData;
   account: AccountInfo | null;
   checkoutLoading: string | null;
-  onUnlockCheckout: (plan: "single_pass" | "pro_monthly") => Promise<void>;
+  onUnlockCheckout: (plan: BillingPlan) => Promise<void>;
   onUnlockCredit: () => Promise<void>;
 }
 
@@ -158,11 +158,32 @@ export default function AuditReport({
   );
   const unlockLabelMap: Record<string, string> = {
     free_tier: `Free Check (${audit.audited_citations}/${audit.total_citations})`,
+    mini_pass: "Mini Check Unlocked",
+    short_pass: "Short Paper Unlocked",
     single_pass: "Paper Pass Unlocked",
     stripe_checkout: "Paper Pass Unlocked",
     pro: "Pro Unlocked",
   };
   const unlockLabel = unlockLabelMap[audit.unlock_source] || "Unlocked";
+  const recommendedPlan: { plan: BillingPlan; price: string; label: string; capLabel: string } =
+    audit.total_citations <= 25
+      ? { plan: "mini_pass", price: "€1.90", label: "Mini Check", capLabel: "up to 25 refs" }
+      : audit.total_citations <= 40
+        ? { plan: "short_pass", price: "€3.90", label: "Short Paper Pass", capLabel: "up to 40 refs" }
+        : { plan: "single_pass", price: "€7", label: "Single Paper Pass", capLabel: "unlimited refs" };
+  const eligibleCreditLabel = (() => {
+    if (!account) return null;
+    if (audit.total_citations <= 25 && (account.mini_pass_credits ?? 0) > 0) {
+      return `Use 1 Mini Credit (${account.mini_pass_credits} left)`;
+    }
+    if (audit.total_citations <= 40 && (account.short_pass_credits ?? 0) > 0) {
+      return `Use 1 Short Paper Credit (${account.short_pass_credits} left)`;
+    }
+    if (account.single_pass_credits > 0) {
+      return `Use 1 Pass Credit (${account.single_pass_credits} left)`;
+    }
+    return null;
+  })();
   const formattedRuntime =
     audit.elapsed_ms >= 1000
       ? `${(audit.elapsed_ms / 1000).toFixed(1)}s`
@@ -273,7 +294,7 @@ export default function AuditReport({
                     <Sparkles className="h-3.5 w-3.5" />
                     {checkoutLoading === "credit" ? "Unlocking..." : "Unlock Full Audit (Pro Included)"}
                   </button>
-                ) : account && account.single_pass_credits > 0 ? (
+                ) : eligibleCreditLabel ? (
                   <button
                     type="button"
                     onClick={onUnlockCredit}
@@ -281,23 +302,21 @@ export default function AuditReport({
                     className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-60"
                   >
                     <Sparkles className="h-3.5 w-3.5" />
-                    {checkoutLoading === "credit"
-                      ? "Unlocking..."
-                      : `Use 1 Pass Credit (${account.single_pass_credits} left)`}
+                    {checkoutLoading === "credit" ? "Unlocking..." : eligibleCreditLabel}
                   </button>
                 ) : (
                   <button
                     type="button"
-                    onClick={() => onUnlockCheckout("single_pass")}
+                    onClick={() => onUnlockCheckout(recommendedPlan.plan)}
                     disabled={checkoutLoading !== null}
                     className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-60"
                   >
                     <Lock className="h-3.5 w-3.5" />
-                    {checkoutLoading === "single_pass"
+                    {checkoutLoading === recommendedPlan.plan
                       ? "Redirecting..."
                       : isIncompletePreview
-                        ? `Unlock ${audit.locked_citations} Unchecked & Exports (€7)`
-                        : "Unlock .bib / .ris & PDF Certificate (€7)"}
+                        ? `Unlock ${audit.locked_citations} Unchecked & Exports (${recommendedPlan.price})`
+                        : `Unlock .bib / .ris & PDF Certificate (${recommendedPlan.price})`}
                   </button>
                 )}
               </>
@@ -782,14 +801,17 @@ export default function AuditReport({
               <div>
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-400/20 px-3 py-1 text-xs font-bold text-amber-300">
                   <Lock className="h-3.5 w-3.5" />
-                  {audit.audited_citations}/{audit.total_citations} checked · {audit.locked_citations} {remainingWord} not yet verified
+                  {audit.daily_quota_exhausted
+                    ? `Daily free limit reached (${audit.daily_free_limit ?? audit.free_limit} citations/24h) · ${audit.locked_citations} ${remainingWord} pending`
+                    : `${audit.audited_citations}/${audit.total_citations} checked · ${audit.locked_citations} ${remainingWord} not yet verified`}
                 </span>
                 <h3 className="mt-3 text-2xl font-extrabold tracking-tight">
                   {audit.locked_citations} {remainingWord} not yet verified — unlock full audit + clean .bib / .ris &amp; PDF Certificate
                 </h3>
                 <p className="mt-1.5 max-w-2xl text-sm text-slate-300">
-                  Free preview checks up to {audit.free_limit} citations per paper. Unlock this complete
-                  manuscript with a one-time €7 Single Paper Pass, or go Pro for unlimited papers.
+                  {audit.daily_quota_exhausted
+                    ? `You've used today's free quota (${audit.daily_free_limit ?? audit.free_limit} citations per 24h). Unlock this document now with a one-time ${recommendedPlan.label} (${recommendedPlan.price}, ${recommendedPlan.capLabel}), go Pro for unlimited papers, or return tomorrow (UTC).`
+                    : `Free preview checks up to ${audit.free_limit} citations per 24h. Unlock this paper with a one-time ${recommendedPlan.label} (${recommendedPlan.price}, ${recommendedPlan.capLabel}), or go Pro for unlimited papers.`}{" "}
                   Secure checkout via Stripe (Cards, Apple Pay, Google Pay, Link).
                 </p>
               </div>
@@ -833,7 +855,7 @@ export default function AuditReport({
                     ? "Unlocking Audit..."
                     : "Unlock Full Audit (Pro Included)"}
                 </button>
-              ) : account && account.single_pass_credits > 0 ? (
+              ) : eligibleCreditLabel ? (
                 <button
                   type="button"
                   onClick={onUnlockCredit}
@@ -841,21 +863,32 @@ export default function AuditReport({
                   className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
                 >
                   <Sparkles className="h-4 w-4" />
-                  {checkoutLoading === "credit"
-                    ? "Unlocking Audit..."
-                    : `Use 1 Pass Credit (${account.single_pass_credits} left)`}
+                  {checkoutLoading === "credit" ? "Unlocking Audit..." : eligibleCreditLabel}
                 </button>
               ) : (
                 <button
                   type="button"
-                  onClick={() => onUnlockCheckout("single_pass")}
+                  onClick={() => onUnlockCheckout(recommendedPlan.plan)}
                   disabled={checkoutLoading !== null}
                   className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-bold text-slate-950 shadow-sm transition hover:bg-emerald-400 disabled:opacity-60"
                 >
                   <Lock className="h-4 w-4" />
+                  {checkoutLoading === recommendedPlan.plan
+                    ? "Opening Checkout..."
+                    : `Unlock This Paper — ${recommendedPlan.price} one-time (${recommendedPlan.capLabel})`}
+                </button>
+              )}
+
+              {account?.tier !== "pro" && recommendedPlan.plan !== "single_pass" && (
+                <button
+                  type="button"
+                  onClick={() => onUnlockCheckout("single_pass")}
+                  disabled={checkoutLoading !== null}
+                  className="inline-flex items-center gap-2 rounded-xl border border-slate-600 bg-slate-800 px-4 py-3 text-sm font-semibold text-white transition hover:bg-slate-700 disabled:opacity-60"
+                >
                   {checkoutLoading === "single_pass"
                     ? "Opening Checkout..."
-                    : "Unlock This Paper — €7 one-time"}
+                    : "Full Paper Pass — €7"}
                 </button>
               )}
 

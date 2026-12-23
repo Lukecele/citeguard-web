@@ -271,8 +271,10 @@ export async function verifySingleCitation(payload: {
   });
 }
 
+export type BillingPlan = "mini_pass" | "short_pass" | "single_pass" | "pro_monthly";
+
 export async function createCheckout(payload: {
-  plan: "single_pass" | "pro_monthly";
+  plan: BillingPlan;
   audit_id?: string | null;
   email?: string;
 }): Promise<{ mode: string; session_id: string; checkout_url: string }> {

@@ -15,7 +15,45 @@ from .auditor import unlock_existing_audit
 from .config import Settings, get_settings
 from .store import AuditStore, get_store, sanitize_account
 
-VALID_PLANS = {"single_pass", "pro_monthly"}
+VALID_PLANS = {"mini_pass", "short_pass", "single_pass", "pro_monthly"}
+
+
+def _plan_spec(plan: str, cfg: Settings) -> dict[str, Any]:
+    specs: dict[str, dict[str, Any]] = {
+        "mini_pass": {
+            "name": f"CiteGuard Mini Check (up to {cfg.mini_pass_citation_limit} citations)",
+            "description": f"Unlock 1 short manuscript/batch up to {cfg.mini_pass_citation_limit} citations + Clean .bib/.ris & PDF Certificate.",
+            "amount_cents": cfg.stripe_mini_pass_eur_cents,
+            "price_id": cfg.stripe_price_mini_pass,
+            "max_citations": cfg.mini_pass_citation_limit,
+            "is_subscription": False,
+        },
+        "short_pass": {
+            "name": f"CiteGuard Short Paper Pass (up to {cfg.short_pass_citation_limit} citations)",
+            "description": f"Unlock 1 draft/paper up to {cfg.short_pass_citation_limit} citations + Clean .bib/.ris & PDF Certificate.",
+            "amount_cents": cfg.stripe_short_pass_eur_cents,
+            "price_id": cfg.stripe_price_short_pass,
+            "max_citations": cfg.short_pass_citation_limit,
+            "is_subscription": False,
+        },
+        "single_pass": {
+            "name": "CiteGuard Single Paper Pass",
+            "description": "Unlock unlimited citations + clean BibTeX & PDF Integrity Certificate for 1 paper.",
+            "amount_cents": cfg.stripe_single_pass_eur_cents,
+            "price_id": cfg.stripe_price_single_pass,
+            "max_citations": None,
+            "is_subscription": False,
+        },
+        "pro_monthly": {
+            "name": "CiteGuard Pro Monthly",
+            "description": "Unlimited citation audits, clean BibTeX & PDF Certificates.",
+            "amount_cents": cfg.stripe_pro_monthly_eur_cents,
+            "price_id": cfg.stripe_price_pro_monthly,
+            "max_citations": None,
+            "is_subscription": True,
+        },
+    }
+    return specs[plan]
 
 
 def create_checkout_session(
@@ -29,13 +67,28 @@ def create_checkout_session(
 ) -> dict[str, Any]:
     """Create a Stripe Checkout session (or local sandbox test session in dev without keys)."""
     if plan not in VALID_PLANS:
-        raise HTTPException(status_code=400, detail="Unsupported plan. Choose 'single_pass' or 'pro_monthly'.")
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported plan. Choose 'mini_pass', 'short_pass', 'single_pass', or 'pro_monthly'.",
+        )
 
     cfg = settings or get_settings()
     s = store or get_store()
     s.get_or_create_account(account_id, email=email)
-    if audit_id and not s.get_audit(audit_id):
+    spec = _plan_spec(plan, cfg)
+    target_audit = s.get_audit(audit_id) if audit_id else None
+    if audit_id and not target_audit:
         raise HTTPException(status_code=404, detail="Target audit not found.")
+    if target_audit and spec["max_citations"] is not None:
+        total_cits = int(target_audit.get("total_citations", 0))
+        if total_cits > spec["max_citations"]:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"This document has {total_cits} citations, above the {spec['max_citations']}-citation limit "
+                    f"for {plan}. Choose a larger pass or Single Paper Pass (€7)."
+                ),
+            )
 
     if not cfg.has_stripe:
         if cfg.env != "development":
@@ -53,22 +106,18 @@ def create_checkout_session(
         }
 
     stripe.api_key = cfg.stripe_secret_key
-    is_pro = plan == "pro_monthly"
-    configured_price = cfg.stripe_price_pro_monthly if is_pro else cfg.stripe_price_single_pass
+    is_pro = bool(spec["is_subscription"])
+    configured_price = spec["price_id"]
     line_item: dict[str, Any]
     if configured_price:
         line_item = {"price": configured_price, "quantity": 1}
     else:
         price_data: dict[str, Any] = {
             "currency": "eur",
-            "unit_amount": cfg.stripe_pro_monthly_eur_cents if is_pro else cfg.stripe_single_pass_eur_cents,
+            "unit_amount": spec["amount_cents"],
             "product_data": {
-                "name": "CiteGuard Pro Monthly" if is_pro else "CiteGuard Single Paper Pass",
-                "description": (
-                    "Unlimited citation audits, clean BibTeX & PDF Certificates."
-                    if is_pro
-                    else "Unlock unlimited citations + clean BibTeX & PDF Integrity Certificate for 1 paper."
-                ),
+                "name": spec["name"],
+                "description": spec["description"],
             },
         }
         if is_pro:
@@ -122,7 +171,13 @@ def _maybe_send_access_key_email(
         return
     if not store.mark_stripe_event_processed(f"email_key:{dedup_token}", "access_key_email"):
         return
-    plan_label = "CiteGuard Pro Monthly" if plan == "pro_monthly" else "CiteGuard Single Paper Pass"
+    plan_labels = {
+        "pro_monthly": "CiteGuard Pro Monthly",
+        "single_pass": "CiteGuard Single Paper Pass",
+        "short_pass": "CiteGuard Short Paper Pass",
+        "mini_pass": "CiteGuard Mini Check",
+    }
+    plan_label = plan_labels.get(plan, "CiteGuard Pass")
     safe_key = html.escape(access_key)
     app_link = f"{settings.app_url}/" + (f"?audit_id={html.escape(audit_id)}" if audit_id else "")
     body = {
@@ -189,7 +244,7 @@ def _apply_entitlement(
         grant_credit = (not audit_id) or (existing_audit is None) or target_already_unlocked
         if audit_id and not target_already_unlocked and existing_audit is not None:
             unlocked_audit = unlock_existing_audit(
-                audit_id, unlock_source="single_pass", owner_account_id=account_id, store=store
+                audit_id, unlock_source=plan if plan in {"mini_pass", "short_pass"} else "single_pass", owner_account_id=account_id, store=store
             )
         elif target_already_unlocked and audit_id:
             unlocked_audit = unlock_existing_audit(
@@ -200,7 +255,9 @@ def _apply_entitlement(
             )
         store.update_account(
             account_id,
-            add_credits=1 if grant_credit else 0,
+            add_credits=1 if (grant_credit and plan == "single_pass") else 0,
+            add_mini_credits=1 if (grant_credit and plan == "mini_pass") else 0,
+            add_short_credits=1 if (grant_credit and plan == "short_pass") else 0,
             stripe_customer_id=customer_id,
             email=email,
             issue_access_key=True,

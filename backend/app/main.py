@@ -116,14 +116,18 @@ def _resolve_account_id(
     return f"guest_{uuid.uuid4().hex[:14]}"
 
 
-def _enforce_rate_limit(request: Request) -> None:
+def _extract_client_ip(request: Request) -> str:
     forwarded = (request.headers.get("x-forwarded-for") or "").strip()
-    client_ip = (
+    return (
         (request.headers.get("cf-connecting-ip") or "").strip()
         or (request.headers.get("true-client-ip") or "").strip()
         or (forwarded.split(",")[-1].strip() if forwarded else "")
         or (request.client.host if request.client else "unknown")
     )
+
+
+def _enforce_rate_limit(request: Request) -> None:
+    client_ip = _extract_client_ip(request)
     allowed, _ = get_cache().check_rate_limit(
         f"api:{client_ip}",
         limit=settings.rate_limit_per_min,
@@ -146,6 +150,11 @@ def health() -> dict[str, Any]:
         "storage_backend": get_store().backend,
         "stripe_mode": "live_or_test" if settings.has_stripe else "local_sandbox",
         "free_citation_limit": settings.free_citation_limit,
+        "free_daily_citation_limit": settings.free_daily_citation_limit,
+        "mini_pass_citation_limit": settings.mini_pass_citation_limit,
+        "short_pass_citation_limit": settings.short_pass_citation_limit,
+        "mini_pass_eur_cents": settings.stripe_mini_pass_eur_cents,
+        "short_pass_eur_cents": settings.stripe_short_pass_eur_cents,
     }
 
 
@@ -225,6 +234,7 @@ async def create_audit(
         filename=filename,
         file_format=fmt,
         account_id=account_id,
+        client_ip=_extract_client_ip(request),
     )
 
 
@@ -245,6 +255,7 @@ async def create_audit_job(
         filename=filename,
         file_format=fmt,
         account_id=account_id,
+        client_ip=_extract_client_ip(request),
     )
 
 
@@ -274,6 +285,7 @@ def create_demo_audit(
         filename="CiteGuard_Forensic_Demo.md",
         file_format="md",
         account_id=account_id,
+        bypass_daily_quota=True,
     )
 
 
@@ -302,6 +314,17 @@ def get_audit(
     return _public_audit_view(audit)
 
 
+def _select_credit_for_audit(acct: dict[str, Any], total_citations: int) -> tuple[str, str] | None:
+    """Pick the smallest owned credit eligible for `total_citations`, returning (unlock_source, credit_kind)."""
+    if total_citations <= settings.mini_pass_citation_limit and int(acct.get("mini_pass_credits", 0)) >= 1:
+        return "mini_pass", "mini_pass"
+    if total_citations <= settings.short_pass_citation_limit and int(acct.get("short_pass_credits", 0)) >= 1:
+        return "short_pass", "short_pass"
+    if int(acct.get("single_pass_credits", 0)) >= 1:
+        return "single_pass", "single_pass"
+    return None
+
+
 @app.post("/api/audit/{audit_id}/unlock-with-credit")
 def unlock_with_credit(
     audit_id: str,
@@ -318,12 +341,23 @@ def unlock_with_credit(
         return _public_audit_view(audit)
     if acct.get("tier") == "pro":
         return unlock_existing_audit(audit_id, unlock_source="pro", owner_account_id=account_id, store=store) or {}
-    if int(acct.get("single_pass_credits", 0)) < 1:
-        raise HTTPException(status_code=402, detail="No Single Paper Pass credits available.")
-    unlocked = unlock_existing_audit(audit_id, unlock_source="single_pass", owner_account_id=account_id, store=store)
+    total_cits = int(audit.get("total_citations", 0))
+    picked = _select_credit_for_audit(acct, total_cits)
+    if not picked:
+        raise HTTPException(
+            status_code=402,
+            detail="No eligible pass credits available for this manuscript length.",
+        )
+    unlock_source, credit_kind = picked
+    unlocked = unlock_existing_audit(audit_id, unlock_source=unlock_source, owner_account_id=account_id, store=store)
     if not unlocked or not unlocked.get("exports_unlocked"):
         raise HTTPException(status_code=503, detail="Could not complete unlock verification; your pass credit was not consumed.")
-    store.update_account(account_id, consume_credit=True)
+    if credit_kind == "mini_pass":
+        store.update_account(account_id, consume_mini_credit=True)
+    elif credit_kind == "short_pass":
+        store.update_account(account_id, consume_short_credit=True)
+    else:
+        store.update_account(account_id, consume_credit=True)
     return unlocked
 
 
@@ -351,6 +385,7 @@ def unlock_with_credit_job(
             "audit": _public_audit_view(audit),
             "error": None,
         }
+    total_cits = int(audit.get("total_citations", 0))
     if acct.get("tier") == "pro":
         job = start_async_unlock_job(
             audit_id=audit_id,
@@ -359,16 +394,22 @@ def unlock_with_credit_job(
             consume_credit=False,
             store=store,
         )
-    elif int(acct.get("single_pass_credits", 0)) >= 1:
+    else:
+        picked = _select_credit_for_audit(acct, total_cits)
+        if not picked:
+            raise HTTPException(
+                status_code=402,
+                detail="No eligible pass credits available for this manuscript length.",
+            )
+        unlock_source, credit_kind = picked
         job = start_async_unlock_job(
             audit_id=audit_id,
             account_id=account_id,
-            unlock_source="single_pass",
+            unlock_source=unlock_source,
             consume_credit=True,
+            consume_credit_kind=credit_kind,
             store=store,
         )
-    else:
-        raise HTTPException(status_code=402, detail="No Single Paper Pass credits available.")
     if not job:
         raise HTTPException(status_code=503, detail="Could not start unlock job; your pass credit was not consumed.")
     return job

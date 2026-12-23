@@ -27,6 +27,7 @@ import SingleVerifier from "@/components/SingleVerifier";
 import UploadWorkbench from "@/components/UploadWorkbench";
 import {
   ApiError,
+  type BillingPlan,
   confirmCheckoutSession,
   createCheckout,
   fetchAccount,
@@ -57,12 +58,16 @@ function trackEvent(name: string, params: Record<string, unknown> = {}) {
 }
 
 function getPlanMeta(plan: string) {
-  const isPro = plan === "pro_monthly";
-  return {
-    item_id: plan,
-    item_name: isPro ? "CiteGuard Pro Researcher" : "CiteGuard Single Paper Pass",
-    price: isPro ? 15 : 7,
-  };
+  if (plan === "pro_monthly") {
+    return { item_id: plan, item_name: "CiteGuard Pro Researcher", price: 15 };
+  }
+  if (plan === "mini_pass") {
+    return { item_id: plan, item_name: "CiteGuard Mini Check (up to 25 refs)", price: 1.9 };
+  }
+  if (plan === "short_pass") {
+    return { item_id: plan, item_name: "CiteGuard Short Paper Pass (up to 40 refs)", price: 3.9 };
+  }
+  return { item_id: plan, item_name: "CiteGuard Single Paper Pass", price: 7 };
 }
 
 export default function HomePage() {
@@ -239,7 +244,11 @@ export default function HomePage() {
               ? "CiteGuard Pro is now active! Unlimited manuscript audits and exports unlocked."
               : res.audit
                 ? "Payment verified! All citations and Clean .bib / PDF Certificate exports are unlocked."
-                : "Payment verified! 1 Single Paper Pass credit added — paste or upload a paper below and click 'Use 1 Pass Credit'.",
+                : res.plan === "mini_pass"
+                  ? "Payment verified! 1 Mini Check credit (up to 25 refs) added to your account."
+                  : res.plan === "short_pass"
+                    ? "Payment verified! 1 Short Paper credit (up to 40 refs) added to your account."
+                    : "Payment verified! 1 Single Paper Pass credit added — paste or upload a paper below and click 'Use 1 Pass Credit'.",
         });
         void refreshState();
       })
@@ -306,7 +315,7 @@ export default function HomePage() {
     }
   };
 
-  const handleCheckout = async (plan: "single_pass" | "pro_monthly", targetAuditId?: string) => {
+  const handleCheckout = async (plan: BillingPlan, targetAuditId?: string) => {
     setCheckoutLoading(plan);
     setBanner(null);
     const item = getPlanMeta(plan);
@@ -371,6 +380,11 @@ export default function HomePage() {
   };
 
   const freeLimit = health?.free_citation_limit ?? 15;
+  const freeDailyLimit = health?.free_daily_citation_limit ?? freeLimit;
+  const totalCredits =
+    (account?.single_pass_credits ?? 0) +
+    (account?.short_pass_credits ?? 0) +
+    (account?.mini_pass_credits ?? 0);
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -447,9 +461,9 @@ export default function HomePage() {
                 <>
                   <KeyRound className="h-3.5 w-3.5 text-slate-500" />
                   Account
-                  {account && account.single_pass_credits > 0 && (
+                  {totalCredits > 0 && (
                     <span className="rounded-full bg-emerald-100 px-1.5 py-0.2 text-[10px] text-emerald-800">
-                      {account.single_pass_credits} credit
+                      {totalCredits} credit
                     </span>
                   )}
                 </>
@@ -573,7 +587,7 @@ export default function HomePage() {
             </div>
 
             <span className="text-xs text-slate-500">
-              Free preview checks up to <strong className="text-slate-800">{freeLimit} citations</strong> · Zero API key needed
+              Free preview: up to <strong className="text-slate-800">{freeLimit} citations / upload</strong> ({freeDailyLimit}/24h) · Zero API key needed
             </span>
           </div>
 
@@ -658,6 +672,9 @@ export default function HomePage() {
               plan,
               currentAudit && !currentAudit.exports_unlocked ? currentAudit.audit_id : undefined
             )
+          }
+          activeCitationCount={
+            currentAudit && !currentAudit.exports_unlocked ? currentAudit.total_citations : undefined
           }
         />
       </main>

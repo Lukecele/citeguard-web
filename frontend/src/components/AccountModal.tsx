@@ -110,7 +110,15 @@ export default function AccountModal({
                     Pro Unlimited (€15/mo)
                   </>
                 ) : (
-                  `Free Plan · ${account?.single_pass_credits || 0} Paper Passes`
+                  (() => {
+                    const parts: string[] = [];
+                    if (account?.single_pass_credits) parts.push(`${account.single_pass_credits} Paper`);
+                    if (account?.short_pass_credits) parts.push(`${account.short_pass_credits} Short`);
+                    if (account?.mini_pass_credits) parts.push(`${account.mini_pass_credits} Mini`);
+                    return parts.length > 0
+                      ? `Free Plan · ${parts.join(", ")} Pass${parts.length > 1 || (account?.single_pass_credits || 0) + (account?.short_pass_credits || 0) + (account?.mini_pass_credits || 0) > 1 ? "es" : ""}`
+                      : "Free Plan · 0 Passes";
+                  })()
                 )}
               </span>
             </div>
@@ -140,7 +148,7 @@ export default function AccountModal({
               </div>
             ) : (
               <p className="mt-2 text-xs text-slate-500">
-                An Access Key is issued automatically as soon as you unlock a €7 Single Paper Pass or €15/mo Pro plan.
+                An Access Key is issued automatically as soon as you purchase any pass (€1.90 Mini Check, €3.90 Short Paper, €7 Single Paper) or €15/mo Pro plan.
               </p>
             )}
 

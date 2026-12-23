@@ -1,18 +1,27 @@
 "use client";
 
-import { CheckCircle2, CreditCard, ShieldCheck, Sparkles } from "lucide-react";
+import { CheckCircle2, CreditCard, ShieldCheck, Sparkles, Zap } from "lucide-react";
+import type { BillingPlan } from "@/lib/api";
 
 interface PricingSectionProps {
   currentTier: "free" | "pro";
   checkoutLoading: string | null;
-  onSelectPlan: (plan: "single_pass" | "pro_monthly") => Promise<void>;
+  onSelectPlan: (plan: BillingPlan) => Promise<void>;
+  activeCitationCount?: number;
 }
 
 export default function PricingSection({
   currentTier,
   checkoutLoading,
   onSelectPlan,
+  activeCitationCount,
 }: PricingSectionProps) {
+  const miniDisabled =
+    checkoutLoading !== null ||
+    (typeof activeCitationCount === "number" && activeCitationCount > 25);
+  const shortDisabled =
+    checkoutLoading !== null ||
+    (typeof activeCitationCount === "number" && activeCitationCount > 40);
   return (
     <section id="pricing" className="py-12">
       <div className="mb-8 text-center">
@@ -42,7 +51,7 @@ export default function PricingSection({
             <ul className="mt-5 space-y-2.5 text-sm text-slate-700">
               <li className="flex items-start gap-2">
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-                Up to 15 citations audited per upload
+                Up to 15 citations audited / 24h
               </li>
               <li className="flex items-start gap-2">
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
@@ -172,6 +181,76 @@ export default function PricingSection({
                 ? "Redirecting..."
                 : "Upgrade to Pro (€15/mo)"}
           </button>
+        </div>
+      </div>
+
+      {/* Compact Micro-Packs for Short Papers / Few Citations */}
+      <div className="mt-6 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div className="flex items-center gap-2">
+            <Zap className="h-4 w-4 text-emerald-700" />
+            <h3 className="text-sm font-extrabold text-slate-900">
+              Just checking a short draft or a few extra citations?
+            </h3>
+          </div>
+          <span className="text-[11px] font-medium text-emerald-800">
+            One-time packs · Includes Clean .bib/.ris &amp; PDF Certificate
+          </span>
+        </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-white px-4 py-3.5">
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-extrabold text-slate-900">Mini Check</span>
+                <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                  Up to 25 refs
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-slate-600">
+                <strong className="text-slate-900">€1.90</strong> one-time · Letters, abstracts &amp; small reference checks
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onSelectPlan("mini_pass")}
+              disabled={miniDisabled}
+              title={
+                typeof activeCitationCount === "number" && activeCitationCount > 25
+                  ? `Your active paper has ${activeCitationCount} citations (above 25). Choose Short Paper or Single Paper Pass.`
+                  : undefined
+              }
+              className="rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {checkoutLoading === "mini_pass" ? "Redirecting..." : "Buy €1.90"}
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-white px-4 py-3.5">
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-extrabold text-slate-900">Short Paper Pass</span>
+                <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                  Up to 40 refs
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-slate-600">
+                <strong className="text-slate-900">€3.90</strong> one-time · Conference papers &amp; concise reviews
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onSelectPlan("short_pass")}
+              disabled={shortDisabled}
+              title={
+                typeof activeCitationCount === "number" && activeCitationCount > 40
+                  ? `Your active paper has ${activeCitationCount} citations (above 40). Choose Single Paper Pass.`
+                  : undefined
+              }
+              className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {checkoutLoading === "short_pass" ? "Redirecting..." : "Buy €3.90"}
+            </button>
+          </div>
         </div>
       </div>
     </section>

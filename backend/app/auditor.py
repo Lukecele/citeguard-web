@@ -611,6 +611,63 @@ def _certificate_hash(audit_id: str, filename: str, total: int) -> str:
     return f"CG-{digest}"
 
 
+_DAILY_QUOTA_TTL_SECONDS = 60 * 60 * 25  # 25 hours
+
+
+def _daily_quota_keys(account_id: str, client_ip: str | None) -> tuple[str, str | None]:
+    day = time.strftime("%Y-%m-%d", time.gmtime())
+    acct_key = f"cg:dq:acct:{account_id}:{day}"
+    ip_norm = (client_ip or "").strip().lower()
+    if ip_norm and ip_norm not in {"unknown", "testclient"}:
+        ip_digest = hashlib.sha256(ip_norm.encode("utf-8")).hexdigest()[:16]
+        return acct_key, f"cg:dq:ip:{ip_digest}:{day}"
+    return acct_key, None
+
+
+def _compute_free_allowance(
+    *,
+    total: int,
+    account_id: str,
+    client_ip: str | None,
+    bypass_daily_quota: bool,
+    cfg: Settings,
+    c: CacheService,
+) -> tuple[int, int, int]:
+    """Return (allowed_for_this_audit, daily_remaining_before, daily_limit)."""
+    per_upload = max(0, int(cfg.free_citation_limit))
+    daily_limit = max(0, int(cfg.free_daily_citation_limit))
+    if bypass_daily_quota or daily_limit <= 0:
+        allowed = min(total, per_upload)
+        return allowed, per_upload, per_upload
+    acct_key, ip_key = _daily_quota_keys(account_id, client_ip)
+    acct_used = c.get_counter(acct_key)
+    acct_remaining = max(0, daily_limit - acct_used)
+    ip_remaining = acct_remaining
+    if ip_key:
+        # 2x account daily limit per IP deters incognito batching without blocking a shared lab NAT
+        ip_limit = max(daily_limit * 2, daily_limit)
+        ip_used = c.get_counter(ip_key)
+        ip_remaining = max(0, ip_limit - ip_used)
+    daily_remaining = min(acct_remaining, ip_remaining)
+    allowed = min(total, per_upload, daily_remaining)
+    return allowed, daily_remaining, daily_limit
+
+
+def _consume_free_allowance(
+    *,
+    account_id: str,
+    client_ip: str | None,
+    used_count: int,
+    c: CacheService,
+) -> None:
+    if used_count <= 0:
+        return
+    acct_key, ip_key = _daily_quota_keys(account_id, client_ip)
+    c.increment_counter(acct_key, used_count, ttl_seconds=_DAILY_QUOTA_TTL_SECONDS)
+    if ip_key:
+        c.increment_counter(ip_key, used_count, ttl_seconds=_DAILY_QUOTA_TTL_SECONDS)
+
+
 def _mask_pending_item(item: dict[str, Any], index: int) -> dict[str, Any]:
     ident = item.get("identifier", "")
     preview = f"{ident[:16]}..." if len(ident) > 19 else ident
@@ -629,6 +686,8 @@ def run_document_audit(
     filename: str,
     file_format: str,
     account_id: str,
+    client_ip: str | None = None,
+    bypass_daily_quota: bool = False,
     max_workers: int = 6,
     force_unlock: bool = False,
     pre_extracted_items: list[dict[str, Any]] | None = None,
@@ -647,10 +706,28 @@ def run_document_audit(
     items = pre_extracted_items if pre_extracted_items is not None else extract_citations_smart(text)
     total = len(items)
 
-    unlimited = force_unlock or is_pro or total <= cfg.free_citation_limit
     exports_unlocked = bool(force_unlock or is_pro)
-    active_items = items if unlimited else items[: cfg.free_citation_limit]
-    pending_items = [] if unlimited else items[cfg.free_citation_limit :]
+    if exports_unlocked:
+        unlimited = True
+        allowed_now = total
+        daily_remaining_after = total
+        daily_limit = cfg.free_daily_citation_limit
+        daily_quota_exhausted = False
+    else:
+        allowed_now, daily_remaining_before, daily_limit = _compute_free_allowance(
+            total=total,
+            account_id=acct["account_id"],
+            client_ip=client_ip,
+            bypass_daily_quota=bypass_daily_quota,
+            cfg=cfg,
+            c=c,
+        )
+        unlimited = total <= allowed_now
+        daily_quota_exhausted = (not bypass_daily_quota) and (daily_limit > 0) and (allowed_now < total) and (daily_remaining_before < min(total, cfg.free_citation_limit))
+        daily_remaining_after = max(0, daily_remaining_before - allowed_now)
+
+    active_items = items if unlimited else items[:allowed_now]
+    pending_items = [] if unlimited else items[allowed_now:]
     unlock_source = "pro" if is_pro else ("stripe_checkout" if force_unlock else "free_tier")
 
     started = time.perf_counter()
@@ -675,17 +752,30 @@ def run_document_audit(
         results = [r for r in ordered_results if r is not None]
     elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
 
+    if (not exports_unlocked) and (not bypass_daily_quota) and active_items:
+        _consume_free_allowance(
+            account_id=acct["account_id"],
+            client_ip=client_ip,
+            used_count=len(active_items),
+            c=c,
+        )
+
     stats = _compute_stats(results, total)
     audit_id = f"aud_{uuid.uuid4().hex[:24]}"
     preview_incomplete = stats["locked_citations"] > 0
     v_hash = None if preview_incomplete else _certificate_hash(audit_id, filename, total)
 
     if preview_incomplete:
+        quota_note = (
+            f" Daily free limit reached ({daily_limit} citations / 24h)."
+            if daily_quota_exhausted
+            else ""
+        )
         summary = (
             f"Previewed {stats['audited_citations']} of {total} citation(s) "
             f"({stats['locked_citations']} reference(s) not yet verified): "
             f"{stats['verified_count']} checked OK, {stats['chimera_count']} CHIMERA_MISMATCH, "
-            f"{stats['fabricated_count']} FABRICATED, {stats['retracted_count']} RETRACTED."
+            f"{stats['fabricated_count']} FABRICATED, {stats['retracted_count']} RETRACTED.{quota_note}"
         )
     else:
         summary = (
@@ -701,6 +791,9 @@ def run_document_audit(
         "filename": filename,
         "file_format": file_format,
         "free_limit": cfg.free_citation_limit,
+        "daily_free_limit": daily_limit,
+        "daily_free_remaining": daily_remaining_after,
+        "daily_quota_exhausted": daily_quota_exhausted,
         "is_unlocked": unlimited,
         "exports_unlocked": exports_unlocked,
         "preview_incomplete": preview_incomplete,
@@ -820,6 +913,8 @@ def start_async_audit_job(
     filename: str,
     file_format: str,
     account_id: str,
+    client_ip: str | None = None,
+    bypass_daily_quota: bool = False,
     max_workers: int = 6,
     settings: Settings | None = None,
     cache: CacheService | None = None,
@@ -834,8 +929,17 @@ def start_async_audit_job(
     is_pro = acct.get("tier") == "pro"
     items = extract_citations_smart(text)
     total = len(items)
-    unlimited = is_pro or total <= cfg.free_citation_limit
-    target = total if unlimited else min(total, cfg.free_citation_limit)
+    if is_pro:
+        target = total
+    else:
+        target, _, _ = _compute_free_allowance(
+            total=total,
+            account_id=acct["account_id"],
+            client_ip=client_ip,
+            bypass_daily_quota=bypass_daily_quota,
+            cfg=cfg,
+            c=c,
+        )
 
     job_id = f"job_{uuid.uuid4().hex[:20]}"
     job_key = f"cg:job:{job_id}"
@@ -846,6 +950,8 @@ def start_async_audit_job(
             filename=filename,
             file_format=file_format,
             account_id=account_id,
+            client_ip=client_ip,
+            bypass_daily_quota=bypass_daily_quota,
             pre_extracted_items=items,
             settings=cfg,
             cache=c,
@@ -856,7 +962,7 @@ def start_async_audit_job(
             "account_id": acct["account_id"],
             "status": "completed",
             "filename": filename,
-            "total_citations": 0,
+            "total_citations": total,
             "target_citations": 0,
             "completed_citations": 0,
             "audit_id": report["audit_id"],
@@ -911,6 +1017,8 @@ def start_async_audit_job(
                 filename=filename,
                 file_format=file_format,
                 account_id=acct["account_id"],
+                client_ip=client_ip,
+                bypass_daily_quota=bypass_daily_quota,
                 max_workers=max_workers,
                 pre_extracted_items=items,
                 progress_callback=_on_progress,
@@ -970,12 +1078,22 @@ def get_audit_job_status(
     return _public_job_view(job)
 
 
+def _consume_account_credit(store: AuditStore, account_id: str, credit_kind: str) -> None:
+    if credit_kind == "mini_pass":
+        store.update_account(account_id, consume_mini_credit=True)
+    elif credit_kind == "short_pass":
+        store.update_account(account_id, consume_short_credit=True)
+    else:
+        store.update_account(account_id, consume_credit=True)
+
+
 def start_async_unlock_job(
     *,
     audit_id: str,
     account_id: str,
     unlock_source: str,
     consume_credit: bool = False,
+    consume_credit_kind: str | None = None,
     max_workers: int = 8,
     cache: CacheService | None = None,
     store: AuditStore | None = None,
@@ -1005,7 +1123,7 @@ def start_async_unlock_job(
         if not unlocked or not unlocked.get("exports_unlocked"):
             return None
         if consume_credit:
-            s.update_account(account_id, consume_credit=True)
+            _consume_account_credit(s, account_id, consume_credit_kind or "single_pass")
         done_payload = {
             "job_id": job_id,
             "account_id": account_id,

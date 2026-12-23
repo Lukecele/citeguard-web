@@ -64,6 +64,9 @@ export interface AuditReportData {
   filename: string;
   file_format: string;
   free_limit: number;
+  daily_free_limit?: number;
+  daily_free_remaining?: number;
+  daily_quota_exhausted?: boolean;
   is_unlocked: boolean;
   exports_unlocked?: boolean;
   preview_incomplete?: boolean;
@@ -92,6 +95,8 @@ export interface AccountInfo {
   email?: string | null;
   tier: "free" | "pro";
   single_pass_credits: number;
+  mini_pass_credits?: number;
+  short_pass_credits?: number;
   stripe_customer_id?: string | null;
   access_key?: string | null;
 }
@@ -128,6 +133,11 @@ export interface HealthInfo {
   storage_backend: string;
   stripe_mode: string;
   free_citation_limit: number;
+  free_daily_citation_limit?: number;
+  mini_pass_citation_limit?: number;
+  short_pass_citation_limit?: number;
+  mini_pass_eur_cents?: number;
+  short_pass_eur_cents?: number;
 }
 
 export interface RecentAuditSummary {

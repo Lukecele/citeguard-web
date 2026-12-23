@@ -135,6 +135,50 @@ class CacheService:
         with self._lock:
             self._mem.pop(key, None)
 
+    def get_counter(self, key: str) -> int:
+        """Return current integer value for a TTL counter key (0 if missing/expired)."""
+        if self.upstash:
+            try:
+                raw = self.upstash.command("GET", key)
+                return int(raw) if raw is not None else 0
+            except Exception:
+                pass
+        now = time.time()
+        with self._lock:
+            count, reset_at = self._rl_mem.get(key, (0, 0.0))
+            if now > reset_at:
+                self._rl_mem.pop(key, None)
+                return 0
+            return int(count)
+
+    def increment_counter(self, key: str, amount: int, ttl_seconds: int = 90000) -> int:
+        """Increment an integer counter by `amount` (no-op if <= 0) and ensure TTL."""
+        delta = int(amount)
+        if delta <= 0:
+            return self.get_counter(key)
+        if self.upstash:
+            try:
+                new_val, _ = self.upstash.pipeline([
+                    ["INCRBY", key, delta],
+                    ["EXPIRE", key, int(ttl_seconds)],
+                ])
+                return int(new_val or delta)
+            except Exception:
+                pass
+        now = time.time()
+        with self._lock:
+            if len(self._rl_mem) > 512:
+                expired_keys = [k for k, (_, exp) in self._rl_mem.items() if now > exp]
+                for k in expired_keys:
+                    self._rl_mem.pop(k, None)
+            count, reset_at = self._rl_mem.get(key, (0, now + ttl_seconds))
+            if now > reset_at:
+                count = 0
+                reset_at = now + ttl_seconds
+            count += delta
+            self._rl_mem[key] = (count, reset_at)
+            return int(count)
+
     def check_rate_limit(self, bucket: str, limit: int, window_seconds: int = 60) -> tuple[bool, int]:
         """Return (allowed, remaining) for a fixed-window counter."""
         rl_key = f"cg:rl:{bucket}:{int(time.time() // window_seconds)}"

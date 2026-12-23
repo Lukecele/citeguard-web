@@ -47,6 +47,8 @@ class AuditStore:
                     email text,
                     tier text not null default 'free',
                     single_pass_credits integer not null default 0,
+                    mini_pass_credits integer not null default 0,
+                    short_pass_credits integer not null default 0,
                     stripe_customer_id text,
                     stripe_subscription_id text,
                     access_key text,
@@ -91,6 +93,10 @@ class AuditStore:
                 cur.execute("alter table accounts add column access_key text")
             if "access_key_hash" not in cols:
                 cur.execute("alter table accounts add column access_key_hash text")
+            if "mini_pass_credits" not in cols:
+                cur.execute("alter table accounts add column mini_pass_credits integer not null default 0")
+            if "short_pass_credits" not in cols:
+                cur.execute("alter table accounts add column short_pass_credits integer not null default 0")
             self._conn.commit()
 
     def get_or_create_account(self, account_id: str, email: str | None = None) -> dict[str, Any]:
@@ -110,6 +116,8 @@ class AuditStore:
                 "email": email,
                 "tier": "free",
                 "single_pass_credits": 0,
+                "mini_pass_credits": 0,
+                "short_pass_credits": 0,
                 "stripe_customer_id": None,
                 "stripe_subscription_id": None,
                 "updated_at": now,
@@ -143,6 +151,8 @@ class AuditStore:
                 "email": email,
                 "tier": "free",
                 "single_pass_credits": 0,
+                "mini_pass_credits": 0,
+                "short_pass_credits": 0,
                 "stripe_customer_id": None,
                 "stripe_subscription_id": None,
                 "updated_at": now,
@@ -155,6 +165,10 @@ class AuditStore:
         tier: str | None = None,
         add_credits: int = 0,
         consume_credit: bool = False,
+        add_mini_credits: int = 0,
+        consume_mini_credit: bool = False,
+        add_short_credits: int = 0,
+        consume_short_credit: bool = False,
         stripe_customer_id: str | None = None,
         stripe_subscription_id: str | None = None,
         email: str | None = None,
@@ -167,6 +181,14 @@ class AuditStore:
             acct["single_pass_credits"] = int(acct.get("single_pass_credits", 0)) + add_credits
         if consume_credit:
             acct["single_pass_credits"] = max(0, int(acct.get("single_pass_credits", 0)) - 1)
+        if add_mini_credits:
+            acct["mini_pass_credits"] = int(acct.get("mini_pass_credits", 0)) + add_mini_credits
+        if consume_mini_credit:
+            acct["mini_pass_credits"] = max(0, int(acct.get("mini_pass_credits", 0)) - 1)
+        if add_short_credits:
+            acct["short_pass_credits"] = int(acct.get("short_pass_credits", 0)) + add_short_credits
+        if consume_short_credit:
+            acct["short_pass_credits"] = max(0, int(acct.get("short_pass_credits", 0)) - 1)
         if stripe_customer_id:
             acct["stripe_customer_id"] = stripe_customer_id
         if stripe_subscription_id is not None:
@@ -177,6 +199,8 @@ class AuditStore:
             issue_access_key
             or acct.get("tier") == "pro"
             or int(acct.get("single_pass_credits", 0)) > 0
+            or int(acct.get("mini_pass_credits", 0)) > 0
+            or int(acct.get("short_pass_credits", 0)) > 0
             or bool(acct.get("stripe_customer_id"))
         )
         if should_issue and not acct.get("access_key"):
@@ -199,6 +223,7 @@ class AuditStore:
                 """
                 update accounts
                 set email = ?, tier = ?, single_pass_credits = ?,
+                    mini_pass_credits = ?, short_pass_credits = ?,
                     stripe_customer_id = ?, stripe_subscription_id = ?,
                     access_key = ?, access_key_hash = ?, updated_at = ?
                 where account_id = ?
@@ -206,7 +231,9 @@ class AuditStore:
                 (
                     acct.get("email"),
                     acct["tier"],
-                    acct["single_pass_credits"],
+                    int(acct.get("single_pass_credits", 0)),
+                    int(acct.get("mini_pass_credits", 0)),
+                    int(acct.get("short_pass_credits", 0)),
                     acct.get("stripe_customer_id"),
                     acct.get("stripe_subscription_id"),
                     acct.get("access_key"),
@@ -445,6 +472,8 @@ def sanitize_account(acct: dict[str, Any]) -> dict[str, Any]:
     """Strip internal secret hash fields before serializing an account to clients."""
     clean = dict(acct)
     clean.pop("access_key_hash", None)
+    clean.setdefault("mini_pass_credits", 0)
+    clean.setdefault("short_pass_credits", 0)
     return clean
 
 

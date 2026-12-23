@@ -1125,6 +1125,164 @@ def test_v020_scanned_pdf_ris_nbib_biblatex_async_jobs_and_receipt_restore():
         assert store.get_or_create_account("pass_holder_v021")["single_pass_credits"] == 0
 
 
+def test_daily_anti_batching_quota_and_small_packs(tmp_path: Path) -> None:
+    """Free users cannot bypass limits by pasting chunks; mini/short passes unlock small docs cleanly."""
+    from dataclasses import replace
+    from fastapi import HTTPException
+    from app.auditor import run_document_audit
+    from app.billing import confirm_checkout_session, create_checkout_session
+    from app.cache import CacheService
+    from app.config import get_settings
+    from app.store import AuditStore
+
+    base_cfg = get_settings()
+    cfg = replace(
+        base_cfg,
+        env="development",
+        storage_backend="sqlite",
+        local_db_path=str(tmp_path / "quota_packs.db"),
+        upstash_redis_rest_url="",
+        upstash_redis_rest_token="",
+        stripe_secret_key="",
+        free_citation_limit=15,
+        free_daily_citation_limit=15,
+        mini_pass_citation_limit=25,
+        short_pass_citation_limit=40,
+    )
+    cache = CacheService(cfg)
+    store = AuditStore(cfg, cache)
+
+    def _fake_verify(ident: str, **_kwargs):
+        return {
+            "verified": True,
+            "verdict": "VERIFIED",
+            "registry": "Crossref",
+            "query": ident,
+            "record": {"title": f"Paper {ident}", "authors": ["Smith, A."], "year": 2024, "doi": ident},
+            "issues": [],
+            "checks": {"metadata_compared": True},
+        }
+
+    with patch("app.auditor.verify_citation", side_effect=_fake_verify):
+        # 1. Chunk #1 (12 citations): allowed within daily 15
+        chunk1 = "\n".join(f"{i}. 10.1038/batch_a_{i}" for i in range(1, 13))
+        r1 = run_document_audit(
+            text=chunk1, filename="c1.txt", file_format="text",
+            account_id="batcher_01", client_ip="203.0.113.10",
+            settings=cfg, cache=cache, store=store,
+        )
+        assert r1["audited_citations"] == 12
+        assert r1["locked_citations"] == 0
+        assert r1["daily_free_remaining"] == 3
+        assert r1["daily_quota_exhausted"] is False
+
+        # 2. Chunk #2 (10 citations): only 3 remaining today -> 7 locked!
+        chunk2 = "\n".join(f"{i}. 10.1038/batch_b_{i}" for i in range(1, 11))
+        r2 = run_document_audit(
+            text=chunk2, filename="c2.txt", file_format="text",
+            account_id="batcher_01", client_ip="203.0.113.10",
+            settings=cfg, cache=cache, store=store,
+        )
+        assert r2["audited_citations"] == 3
+        assert r2["locked_citations"] == 7
+        assert r2["daily_free_remaining"] == 0
+        assert r2["daily_quota_exhausted"] is True
+
+        # 3. Chunk #3 (5 citations): 0 remaining today -> all 5 locked
+        chunk3 = "\n".join(f"{i}. 10.1038/batch_c_{i}" for i in range(1, 6))
+        r3 = run_document_audit(
+            text=chunk3, filename="c3.txt", file_format="text",
+            account_id="batcher_01", client_ip="203.0.113.10",
+            settings=cfg, cache=cache, store=store,
+        )
+        assert r3["audited_citations"] == 0
+        assert r3["locked_citations"] == 5
+        assert r3["daily_quota_exhausted"] is True
+
+        # 4. Demo bypasses daily quota cleanly
+        demo = run_document_audit(
+            text="1. 10.1038/demo_1\n2. 10.1038/demo_2",
+            filename="demo.md", file_format="md",
+            account_id="batcher_01", client_ip="203.0.113.10",
+            bypass_daily_quota=True,
+            settings=cfg, cache=cache, store=store,
+        )
+        assert demo["audited_citations"] == 2
+        assert demo["locked_citations"] == 0
+
+        # 5. Same IP with new incognito account gets capped at 2x daily limit (30 total; 15 used -> 15 left, then 0)
+        chunk4 = "\n".join(f"{i}. 10.1038/incog_a_{i}" for i in range(1, 16))
+        r4 = run_document_audit(
+            text=chunk4, filename="inc1.txt", file_format="text",
+            account_id="incognito_02", client_ip="203.0.113.10",
+            settings=cfg, cache=cache, store=store,
+        )
+        assert r4["audited_citations"] == 15
+        chunk5 = "\n".join(f"{i}. 10.1038/incog_b_{i}" for i in range(1, 6))
+        r5 = run_document_audit(
+            text=chunk5, filename="inc2.txt", file_format="text",
+            account_id="incognito_03", client_ip="203.0.113.10",
+            settings=cfg, cache=cache, store=store,
+        )
+        assert r5["audited_citations"] == 0
+        assert r5["locked_citations"] == 5
+        assert r5["daily_quota_exhausted"] is True
+
+        # 6. Small pack guard: mini_pass (<=25) rejects 30-citation audit
+        big_30 = "\n".join(f"{i}. 10.1038/big_{i}" for i in range(1, 31))
+        r_big = run_document_audit(
+            text=big_30, filename="big30.txt", file_format="text",
+            account_id="buyer_small_01", client_ip="203.0.113.99",
+            settings=cfg, cache=cache, store=store,
+        )
+        try:
+            create_checkout_session(
+                plan="mini_pass",
+                account_id="buyer_small_01",
+                audit_id=r_big["audit_id"],
+                settings=cfg,
+                store=store,
+            )
+            raise AssertionError("Expected HTTPException 400 for mini_pass on 30-ref audit")
+        except HTTPException as exc:
+            assert exc.status_code == 400
+
+        # 7. short_pass (<=40) works on 30-citation audit and unlocks it on confirm
+        sess_short = create_checkout_session(
+            plan="short_pass",
+            account_id="buyer_small_01",
+            audit_id=r_big["audit_id"],
+            settings=cfg,
+            store=store,
+        )
+        conf_short = confirm_checkout_session(
+            session_id=sess_short["session_id"],
+            account_id="buyer_small_01",
+            settings=cfg,
+            store=store,
+        )
+        assert conf_short["status"] == "completed"
+        assert conf_short["audit"]["exports_unlocked"] is True
+        assert conf_short["audit"]["unlock_source"] == "short_pass"
+        assert conf_short["audit"]["audited_citations"] == 30
+
+        # 8. mini_pass without audit_id grants 1 mini_pass_credit
+        sess_mini = create_checkout_session(
+            plan="mini_pass",
+            account_id="buyer_small_01",
+            settings=cfg,
+            store=store,
+        )
+        conf_mini = confirm_checkout_session(
+            session_id=sess_mini["session_id"],
+            account_id="buyer_small_01",
+            settings=cfg,
+            store=store,
+        )
+        assert conf_mini["account"]["mini_pass_credits"] == 1
+
+
+
 
 
 
