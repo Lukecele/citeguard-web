@@ -737,6 +737,9 @@ export default function HomePage() {
             <Link href="/retraction-checker" className="hover:text-slate-900">
               Retraction Checker
             </Link>
+            <Link href="/for-labs" className="font-semibold text-emerald-700 hover:text-emerald-800">
+              For Labs &amp; Teams
+            </Link>
             <span className="text-slate-300">|</span>
             <Link href="/terms" className="hover:text-slate-900">
               Terms

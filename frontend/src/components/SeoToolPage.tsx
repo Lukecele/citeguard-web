@@ -21,6 +21,7 @@ const RELATED_TOOLS = [
   { href: "/doi-checker", label: "DOI Checker" },
   { href: "/bibtex-verifier", label: "BibTeX Verifier" },
   { href: "/retraction-checker", label: "Retraction Checker" },
+  { href: "/for-labs", label: "For Labs & Teams" },
 ];
 
 export default function SeoToolPage({
