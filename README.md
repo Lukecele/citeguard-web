@@ -11,7 +11,7 @@
 
 > [!TIP]
 > **Skip local setup (no Python, `pymupdf`, Docker, or Node required):** audit any manuscript right now at **[https://lucacelebrano.me/citeguard/](https://lucacelebrano.me/citeguard/)** — free preview up to **15 references/24h**, or unlock with **Mini Check (€1.90, up to 25 refs)**, **Short Paper Pass (€3.90, up to 40 refs)**, **Single Paper Pass (€7)**, or **Pro Researcher (€15/mo)** including Clean `.bib`/`.ris` and Vector PDF Citation Integrity Certificates.  
-> Direct tools: **[DOI Checker](https://lucacelebrano.me/citeguard/doi-checker/)** · **[BibTeX Verifier](https://lucacelebrano.me/citeguard/bibtex-verifier/)** · **[Retraction Checker](https://lucacelebrano.me/citeguard/retraction-checker/)**
+> Direct tools: **[DOI Checker](https://lucacelebrano.me/citeguard/doi-checker/)** · **[BibTeX Verifier](https://lucacelebrano.me/citeguard/bibtex-verifier/)** · **[Retraction Checker](https://lucacelebrano.me/citeguard/retraction-checker/)** · **[For Labs & Teams (€39 / €79)](https://lucacelebrano.me/citeguard/for-labs/)**
 
 ### Cloud Web App vs. Self-Hosted / Local CLI
 
