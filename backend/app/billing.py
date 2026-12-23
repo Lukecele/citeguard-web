@@ -198,6 +198,7 @@ def _maybe_send_access_key_email(
             headers={
                 "Authorization": f"Bearer {settings.resend_api_key}",
                 "Content-Type": "application/json",
+                "User-Agent": "CiteGuardWeb/1.1",
             },
             method="POST",
         )
