@@ -299,6 +299,8 @@ export async function confirmCheckoutSession(sessionId: string): Promise<{
   plan: string;
   audit?: AuditReportData | null;
   account: AccountInfo;
+  amount_total?: number | null;
+  currency?: string | null;
 }> {
   const settleDelaysMs = [2000, 3000, 4000, 5000];
   let lastErr: unknown;

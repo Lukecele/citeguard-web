@@ -43,6 +43,28 @@ import type {
   RecentAuditSummary,
 } from "@/lib/types";
 
+const PENDING_SESSION_KEY = "citeguard_pending_checkout_session";
+const PENDING_PLAN_KEY = "citeguard_pending_checkout_plan";
+
+function trackEvent(name: string, params: Record<string, unknown> = {}) {
+  const w =
+    typeof window !== "undefined"
+      ? (window as Window & { gtag?: (...a: unknown[]) => void })
+      : null;
+  if (w && typeof w.gtag === "function") {
+    w.gtag("event", name, params);
+  }
+}
+
+function getPlanMeta(plan: string) {
+  const isPro = plan === "pro_monthly";
+  return {
+    item_id: plan,
+    item_name: isPro ? "CiteGuard Pro Researcher" : "CiteGuard Single Paper Pass",
+    price: isPro ? 15 : 7,
+  };
+}
+
 export default function HomePage() {
   const [activeTab, setActiveTab] = useState<"audit" | "single" | "search">("audit");
   const [health, setHealth] = useState<HealthInfo | null>(null);
@@ -118,18 +140,24 @@ export default function HomePage() {
 
   // Handle Stripe or local sandbox Checkout redirects safely without losing session_id before confirmation
   useEffect(() => {
-    const PENDING_SESSION_KEY = "citeguard_pending_checkout_session";
     const params = new URLSearchParams(window.location.search);
     const checkoutState = params.get("checkout");
     let sessionId = params.get("session_id");
     const auditId = params.get("audit_id");
+    const queryPlan = params.get("plan");
 
     if (checkoutState === "cancelled") {
+      let cancelledPlan = queryPlan || "unknown";
       try {
+        if (!queryPlan) {
+          cancelledPlan = window.sessionStorage.getItem(PENDING_PLAN_KEY) || "unknown";
+        }
         window.sessionStorage.removeItem(PENDING_SESSION_KEY);
+        window.sessionStorage.removeItem(PENDING_PLAN_KEY);
       } catch {
         // ignore
       }
+      trackEvent("checkout_cancelled", { plan: cancelledPlan });
       window.history.replaceState({}, "", window.location.pathname);
       setBanner({ kind: "info", text: "Checkout cancelled. No charges were made." });
       if (auditId) {
@@ -172,8 +200,32 @@ export default function HomePage() {
       .then((res) => {
         try {
           window.sessionStorage.removeItem(PENDING_SESSION_KEY);
+          window.sessionStorage.removeItem(PENDING_PLAN_KEY);
         } catch {
           // ignore
+        }
+        const purchaseTrackedKey = `citeguard_purchase_tracked_${sessionId}`;
+        let alreadyTracked = false;
+        try {
+          alreadyTracked = window.sessionStorage.getItem(purchaseTrackedKey) === "1";
+          if (!alreadyTracked) {
+            window.sessionStorage.setItem(purchaseTrackedKey, "1");
+          }
+        } catch {
+          // ignore
+        }
+        if (!alreadyTracked && !sessionId.startsWith("demo_cs_")) {
+          const item = getPlanMeta(res.plan);
+          const value =
+            typeof res.amount_total === "number" ? res.amount_total / 100 : item.price;
+          const currency = (res.currency || "eur").toUpperCase();
+          trackEvent("purchase", {
+            transaction_id: sessionId,
+            currency,
+            value,
+            plan: res.plan,
+            items: [{ ...item, price: value, quantity: 1 }],
+          });
         }
         window.history.replaceState({}, "", window.location.pathname);
         setAccount(res.account);
@@ -195,6 +247,7 @@ export default function HomePage() {
         if (err instanceof ApiError && (err.status === 400 || err.status === 403 || err.status === 404)) {
           try {
             window.sessionStorage.removeItem(PENDING_SESSION_KEY);
+            window.sessionStorage.removeItem(PENDING_PLAN_KEY);
           } catch {
             // ignore
           }
@@ -210,13 +263,6 @@ export default function HomePage() {
         });
       });
   }, [refreshState]);
-
-  const trackEvent = (name: string, params: Record<string, string | number>) => {
-    const w = typeof window !== "undefined" ? (window as Window & { gtag?: (...a: unknown[]) => void }) : null;
-    if (w && typeof w.gtag === "function") {
-      w.gtag("event", name, params);
-    }
-  };
 
   const handleRunAudit = async (files: File[], text: string) => {
     setLoadingAudit(true);
@@ -263,7 +309,19 @@ export default function HomePage() {
   const handleCheckout = async (plan: "single_pass" | "pro_monthly", targetAuditId?: string) => {
     setCheckoutLoading(plan);
     setBanner(null);
-    trackEvent("checkout_started", { plan });
+    const item = getPlanMeta(plan);
+    try {
+      window.sessionStorage.setItem(PENDING_PLAN_KEY, plan);
+    } catch {
+      // ignore
+    }
+    trackEvent("checkout_started", { plan, has_audit_id: targetAuditId ? 1 : 0 });
+    trackEvent("begin_checkout", {
+      currency: "EUR",
+      value: item.price,
+      plan,
+      items: [{ ...item, quantity: 1 }],
+    });
     try {
       const res = await createCheckout({
         plan,
@@ -595,7 +653,12 @@ export default function HomePage() {
         <PricingSection
           currentTier={account?.tier ?? "free"}
           checkoutLoading={checkoutLoading}
-          onSelectPlan={(plan) => handleCheckout(plan, undefined)}
+          onSelectPlan={(plan) =>
+            handleCheckout(
+              plan,
+              currentAudit && !currentAudit.exports_unlocked ? currentAudit.audit_id : undefined
+            )
+          }
         />
       </main>
 

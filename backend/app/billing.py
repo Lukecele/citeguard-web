@@ -86,7 +86,7 @@ def create_checkout_session(
             "plan": plan,
         },
         "success_url": f"{cfg.app_url}/?checkout=success&session_id={{CHECKOUT_SESSION_ID}}&plan={plan}{audit_q}",
-        "cancel_url": f"{cfg.app_url}/?checkout=cancelled{audit_q}",
+        "cancel_url": f"{cfg.app_url}/?checkout=cancelled&plan={plan}{audit_q}",
     }
     if is_pro:
         params["subscription_data"] = {"metadata": {"account_id": account_id}}
@@ -291,7 +291,14 @@ def confirm_checkout_session(
         settings=cfg,
         store=s,
     )
-    return {"status": "completed", "plan": plan, "audit": unlocked, "account": sanitize_account(acct_after)}
+    return {
+        "status": "completed",
+        "plan": plan,
+        "audit": unlocked,
+        "account": sanitize_account(acct_after),
+        "amount_total": sess.get("amount_total"),
+        "currency": sess.get("currency") or "eur",
+    }
 
 
 def handle_stripe_webhook(
