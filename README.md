@@ -1,6 +1,7 @@
 # 🛡️ CiteGuard Web
 
 [![Live Web App](https://img.shields.io/badge/Live_App-lucacelebrano.me%2Fciteguard-10b981?logo=googlechrome&logoColor=white)](https://lucacelebrano.me/citeguard/)
+[![Run on Apify](https://img.shields.io/badge/Apify_Store-Run_API_%2F_Bulk-00a67e?logo=apify&logoColor=white)](https://apify.com/accessguard-eaa/citeguard-apify)
 [![GitHub Release](https://img.shields.io/github/v/release/Lukecele/citeguard-web?color=059669&label=Release)](https://github.com/Lukecele/citeguard-web/releases)
 [![Powered by citeguard-mcp](https://img.shields.io/badge/Core-citeguard--mcp_v0.2.1-0284c7?logo=pypi&logoColor=white)](https://github.com/Lukecele/citeguard-mcp)
 [![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24553129-blue.svg)](https://doi.org/10.5281/zenodo.24553129)
@@ -11,7 +12,7 @@
 
 > [!TIP]
 > **Skip local setup (no Python, `pymupdf`, Docker, or Node required):** audit any manuscript right now at **[https://lucacelebrano.me/citeguard/](https://lucacelebrano.me/citeguard/)** — free preview up to **15 references/24h**, or unlock with **Mini Check (€1.90, up to 25 refs)**, **Short Paper Pass (€3.90, up to 40 refs)**, **Single Paper Pass (€7)**, or **Pro Researcher (€15/mo)** including Clean `.bib`/`.ris` and Vector PDF Citation Integrity Certificates.  
-> Direct tools: **[DOI Checker](https://lucacelebrano.me/citeguard/doi-checker/)** · **[BibTeX Verifier](https://lucacelebrano.me/citeguard/bibtex-verifier/)** · **[Retraction Checker](https://lucacelebrano.me/citeguard/retraction-checker/)** · **[For Labs & Teams (€39 / €79)](https://lucacelebrano.me/citeguard/for-labs/)**
+> Direct tools: **[DOI Checker](https://lucacelebrano.me/citeguard/doi-checker/)** · **[BibTeX Verifier](https://lucacelebrano.me/citeguard/bibtex-verifier/)** · **[Retraction Checker](https://lucacelebrano.me/citeguard/retraction-checker/)** · **[For Labs & Teams (€39 / €79)](https://lucacelebrano.me/citeguard/for-labs/)** · **[Apify Store Actor](https://apify.com/accessguard-eaa/citeguard-apify)**
 
 ### Cloud Web App vs. Self-Hosted / Local CLI
 
