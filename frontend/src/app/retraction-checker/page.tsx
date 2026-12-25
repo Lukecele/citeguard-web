@@ -4,7 +4,7 @@ import SeoToolPage from "@/components/SeoToolPage";
 const CANONICAL = "https://lucacelebrano.me/citeguard/retraction-checker/";
 
 export const metadata: Metadata = {
-  title: "Retraction Checker — Screen Papers & Bibliographies for Retracted Citations | CiteGuard",
+  title: "Retraction Checker — Detect Retracted Papers | CiteGuard",
   description:
     "Check manuscripts, PDFs, Word docs, and BibTeX files for retracted papers using Crossref, PubMed, and OpenAlex retraction metadata before peer review.",
   keywords: [

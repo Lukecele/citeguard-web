@@ -4,7 +4,7 @@ import SeoToolPage from "@/components/SeoToolPage";
 const CANONICAL = "https://lucacelebrano.me/citeguard/doi-checker/";
 
 export const metadata: Metadata = {
-  title: "Free Online DOI Checker & Verifier — Detect Fake or Broken DOIs | CiteGuard",
+  title: "Free Online DOI Checker & Fake DOI Verifier | CiteGuard",
   description:
     "Verify DOIs in bulk against Crossref, DataCite, PubMed, OpenAlex, and arXiv. Catch hallucinated DOIs, author/title Chimera mismatches, and retracted papers in seconds.",
   keywords: [

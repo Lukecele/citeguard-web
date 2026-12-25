@@ -14,7 +14,7 @@ import {
 const CANONICAL = "https://lucacelebrano.me/citeguard/for-labs/";
 
 export const metadata: Metadata = {
-  title: "CiteGuard for Labs, Medical Writers & Editorial Teams | 24h Citation Audit",
+  title: "24h Citation Audit for Labs & Medical Writers | CiteGuard",
   description:
     "Human-reviewed 24h citation & retraction audit for medical writing agencies, research labs, peer reviewers, and manuscript editors. Clean .bib/.ris exports and signed PDF Citation Integrity Certificates.",
   keywords: [

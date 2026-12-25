@@ -4,7 +4,7 @@ import SeoToolPage from "@/components/SeoToolPage";
 const CANONICAL = "https://lucacelebrano.me/citeguard/bibtex-verifier/";
 
 export const metadata: Metadata = {
-  title: "BibTeX & Overleaf Citation Verifier — Clean Your .bib File | CiteGuard",
+  title: "BibTeX & Overleaf Citation Verifier (.bib) | CiteGuard",
   description:
     "Audit BibTeX, BibLaTeX, and Overleaf .zip projects automatically. Verify every entry against Crossref, PubMed & arXiv, catch wrong metadata, and export a clean .bib file.",
   keywords: [
