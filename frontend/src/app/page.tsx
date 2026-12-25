@@ -754,6 +754,9 @@ export default function HomePage() {
             <a href="https://pypi.org/project/citeguard-mcp/" target="_blank" rel="noreferrer" className="hover:text-slate-900">
               PyPI
             </a>
+            <a href="https://apify.com/accessguard-eaa/citeguard-apify" target="_blank" rel="noreferrer" className="font-medium text-emerald-700 hover:text-emerald-800">
+              Apify API
+            </a>
             <a href="https://github.com/Lukecele/citeguard-mcp" target="_blank" rel="noreferrer" className="hover:text-slate-900">
               GitHub
             </a>

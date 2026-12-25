@@ -287,6 +287,9 @@ export default function ForLabsPage() {
             <Link href="/retraction-checker" className="hover:text-slate-900">Retraction Checker</Link>
             <Link href="/terms" className="hover:text-slate-900">Terms</Link>
             <Link href="/privacy" className="hover:text-slate-900">Privacy</Link>
+            <a href="https://apify.com/accessguard-eaa/citeguard-apify" target="_blank" rel="noreferrer" className="font-medium text-emerald-700 hover:text-emerald-800">
+              Apify API
+            </a>
             <a href="mailto:luca.celebrano1@gmail.com" className="hover:text-slate-900">
               luca.celebrano1@gmail.com
             </a>

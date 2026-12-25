@@ -192,6 +192,9 @@ export default function SeoToolPage({
             <Link href="/refunds" className="hover:text-slate-900">
               Refunds
             </Link>
+            <a href="https://apify.com/accessguard-eaa/citeguard-apify" target="_blank" rel="noreferrer" className="font-medium text-emerald-700 hover:text-emerald-800">
+              Apify API
+            </a>
           </div>
         </div>
       </footer>
