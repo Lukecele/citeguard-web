@@ -65,7 +65,7 @@ def _cache_key(item: dict[str, Any]) -> str:
         ]
     )
     digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
-    return f"cg:verify:v5:{digest}"
+    return f"cg:verify:v6:{digest}"
 
 
 _PUBMED_THROTTLE_LOCK = threading.Lock()
